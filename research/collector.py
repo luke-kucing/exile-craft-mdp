@@ -37,15 +37,73 @@ SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 
 USER_AGENT = "PoE2-CraftBench-Research/0.1 (polite academic collector; contact: local)"
 
-DEFAULT_BASES = [
-    ("Vile Robe", 84),
-    ("Sirenscale Gloves", 81),
-    ("Heavy Trap", 82),
-    ("Gemini Bow", 82),
-    ("Siphoning Wand", 82),
-    ("Solar Amulet", 82),
-    ("Breach Ring", 82),
-]
+# Top 5 endgame PoE2 1.0.0 base types per item slot (verified against full upstream RePoE `base_items.json`).
+# Format: slot -> [(base_name, min_ilvl_for_clean_magic), ...] in rank order 1..5.
+BASE_CATALOG: Dict[str, List[Tuple[str, int]]] = {
+    "body_armour": [
+        ("Vile Robe", 84),
+        ("Feathered Raiment", 84),
+        ("Austere Garb", 84),
+        ("Corsair Coat", 84),
+        ("Seastorm Mantle", 84),
+    ],
+    "gloves": [
+        ("Sirenscale Gloves", 81),
+        ("Secured Wraps", 81),
+        ("Polished Bracers", 81),
+        ("Adherent Cuffs", 81),
+        ("Massive Mitts", 81),
+    ],
+    "boots": [
+        ("Sekhema Sandals", 82),
+        ("Daggerfoot Shoes", 82),
+        ("Drakeskin Boots", 82),
+        ("Cryptic Leggings", 82),
+        ("Tasalian Greaves", 82),
+    ],
+    "helmet": [
+        ("Ancestral Tiara", 82),
+        ("Grinning Mask", 82),
+        ("Freebooter Cap", 82),
+        ("Cryptic Crown", 82),
+        ("Imperial Greathelm", 82),
+    ],
+    "bow": [
+        ("Gemini Bow", 82),
+        ("Fanatic Bow", 82),
+        ("Obliterator Bow", 82),
+        ("Warmonger Bow", 82),
+        ("Guardian Bow", 82),
+    ],
+    "trap": [
+        ("Heavy Trap", 82),
+        ("Mechanised Trap", 82),
+        ("Masterwork Trap", 82),
+        ("Voltaic Trap", 82),
+        ("Hook Trap", 82),
+    ],
+    "wand": [
+        ("Siphoning Wand", 82),
+        ("Runic Fork", 82),
+        ("Twisted Wand", 82),
+        ("Dueling Wand", 82),
+        ("Critical Wand", 82),
+    ],
+    "amulet": [
+        ("Solar Amulet", 82),
+        ("Stellar Amulet", 82),
+        ("Gold Amulet", 82),
+        ("Veridical Chain", 82),
+        ("Enriched Bloodstone Amulet", 82),
+    ],
+    "ring": [
+        ("Breach Ring", 82),
+        ("Prismatic Ring", 82),
+        ("Amethyst Ring", 82),
+        ("Gold Ring", 82),
+        ("Biostatic Ring", 82),
+    ],
+}
 
 POENINJA_CATEGORIES = [
     "Currency",
@@ -267,7 +325,9 @@ def build_trade_query(base_item: str, min_ilvl: int, segment: str) -> Dict[str, 
 def collect_trade_segment(
     conn: sqlite3.Connection,
     league: str,
+    item_slot: str,
     base_item: str,
+    base_rank: int,
     min_ilvl: int,
     segment: str,
     max_items: int,
@@ -322,10 +382,10 @@ def collect_trade_segment(
             conn.execute(
                 """
                 INSERT INTO listings (
-                    listing_id, league, base_item, item_class, ilvl, rarity, segment,
+                    listing_id, league, item_slot, base_item, base_rank, item_class, ilvl, rarity, segment,
                     corrupted, has_fractured, has_desecrated, has_crafted, mod_count,
                     price_amount, price_currency, price_div, first_seen_ts, last_seen_ts, delisted_ts
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                 ON CONFLICT(listing_id) DO UPDATE SET
                     price_amount = excluded.price_amount,
                     price_currency = excluded.price_currency,
@@ -336,7 +396,9 @@ def collect_trade_segment(
                 (
                     lid,
                     league,
+                    item_slot,
                     base_item,
+                    base_rank,
                     item.get("baseType", base_item),
                     ilvl,
                     rarity,
@@ -492,11 +554,21 @@ def main() -> None:
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
     ap.add_argument("--rollouts-dir", type=Path, default=DEFAULT_ROLLOUTS_DIR)
     ap.add_argument("--export-dir", type=Path, default=DEFAULT_EXPORT_DIR)
+    ap.add_argument("--slots", default="all", help="Comma-separated item slots (e.g. body_armour,gloves,trap,bow,ring) or 'all'")
+    ap.add_argument("--top-k", type=int, default=5, help="Top K base types per slot to poll (default: 5)")
     ap.add_argument("--max-items", type=int, default=40, help="Listings per (base, segment) per poll")
     ap.add_argument("--min-delay", type=float, default=1.2, help="Polite minimum delay between trade requests (sec)")
     ap.add_argument("--poesessid", default=os.environ.get("POESESSID"), help="Optional POESESSID for authenticated trade rate bucket")
     ap.add_argument("--interval-min", type=int, default=0, help="If >0, loop every N minutes")
     args = ap.parse_args()
+
+    selected_slots = (
+        list(BASE_CATALOG.keys())
+        if args.slots.strip().lower() == "all"
+        else [s.strip().lower() for s in args.slots.split(",") if s.strip().lower() in BASE_CATALOG]
+    )
+    if not selected_slots:
+        raise SystemExit(f"No valid slots in --slots='{args.slots}'. Valid: {', '.join(BASE_CATALOG.keys())}")
 
     conn = init_db(args.db)
 
@@ -506,17 +578,20 @@ def main() -> None:
             rates = collect_economy(conn, args.league)
 
         if args.mode in ("trade", "all"):
-            for base_item, min_ilvl in DEFAULT_BASES:
-                for seg in ("clean_base", "magic_base", "fractured_base", "finished_rare"):
-                    try:
-                        seg_ilvl = min_ilvl if seg in ("clean_base", "magic_base") else max(80, min_ilvl - 2)
-                        up, dl = collect_trade_segment(
-                            conn, args.league, base_item, seg_ilvl, seg,
-                            args.max_items, rates, args.min_delay, args.poesessid,
-                        )
-                        print(f"  [trade] {base_item:<20} | {seg:<14} | upserted={up:3d} delisted={dl:3d}")
-                    except Exception as e:
-                        print(f"  [trade] {base_item} ({seg}) skipped: {e}", file=sys.stderr)
+            total_bases = sum(min(args.top_k, len(BASE_CATALOG[s])) for s in selected_slots)
+            print(f"[trade] polling {total_bases} bases across {len(selected_slots)} slot(s) (top-{args.top_k}/slot × 4 segments)")
+            for slot in selected_slots:
+                for rank, (base_item, min_ilvl) in enumerate(BASE_CATALOG[slot][: args.top_k], start=1):
+                    for seg in ("clean_base", "magic_base", "fractured_base", "finished_rare"):
+                        try:
+                            seg_ilvl = min_ilvl if seg in ("clean_base", "magic_base") else max(80, min_ilvl - 2)
+                            up, dl = collect_trade_segment(
+                                conn, args.league, slot, base_item, rank, seg_ilvl, seg,
+                                args.max_items, rates, args.min_delay, args.poesessid,
+                            )
+                            print(f"  [trade] {slot:<11} #{rank} {base_item:<26} | {seg:<14} | upserted={up:3d} delisted={dl:3d}")
+                        except Exception as e:
+                            print(f"  [trade] {slot} #{rank} {base_item} ({seg}) skipped: {e}", file=sys.stderr)
 
         if args.mode in ("export", "all"):
             st, md = ingest_rollouts(conn, args.rollouts_dir)

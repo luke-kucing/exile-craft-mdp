@@ -15,7 +15,9 @@ CREATE TABLE IF NOT EXISTS currency_prices (
 CREATE TABLE IF NOT EXISTS listings (
     listing_id      TEXT    PRIMARY KEY,
     league          TEXT    NOT NULL,
+    item_slot       TEXT    NOT NULL, -- body_armour | gloves | boots | helmet | bow | trap | wand | amulet | ring
     base_item       TEXT    NOT NULL,
+    base_rank       INTEGER NOT NULL DEFAULT 1, -- 1..5 within item_slot
     item_class      TEXT,
     ilvl            INTEGER NOT NULL,
     rarity          TEXT    NOT NULL, -- normal | magic | rare
@@ -81,6 +83,6 @@ CREATE TABLE IF NOT EXISTS rollout_mods (
     PRIMARY KEY (episode_id, step, mod_idx)
 );
 
-CREATE INDEX IF NOT EXISTS idx_listings_base_seg ON listings(base_item, segment, ilvl);
+CREATE INDEX IF NOT EXISTS idx_listings_base_seg ON listings(item_slot, base_item, segment, ilvl);
 CREATE INDEX IF NOT EXISTS idx_listings_times ON listings(first_seen_ts, delisted_ts);
 CREATE INDEX IF NOT EXISTS idx_currency_ts ON currency_prices(ts_unix, item_key);

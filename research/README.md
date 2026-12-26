@@ -29,7 +29,10 @@ python3 research/collector.py --mode export
 # Hourly currency/mat snapshot (poe.ninja + poe2scout)
 python3 research/collector.py --mode economy --league "Conquerors of Wraeclast"
 
-# Polite background collector (clean bases, magic bases, fractured bases, finished rares + survival timestamps)
-python3 research/collector.py --mode all --league "Conquerors of Wraeclast" --interval-min 60
+# Polite background collector: top 5 bases × 9 slots (45 bases) × 4 segments (clean/magic/fractured/rare)
+python3 research/collector.py --mode all --league "Conquerors of Wraeclast" --top-k 5 --interval-min 60
+
+# Or focus on specific slots (e.g., gloves, trap, body_armour, bow, ring)
+python3 research/collector.py --mode all --slots gloves,trap,body_armour,bow,ring --top-k 5 --interval-min 60
 ```
 *(Optional: `pip install -r research/requirements.txt` enables direct Parquet export via DuckDB for zero-copy ingestion into raw Kumo Engine.)*
