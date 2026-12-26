@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS listings (
     trade_status     TEXT    NOT NULL,           -- securable (Instant Buyout) | available | any
     price_band       TEXT    NOT NULL,           -- floor | 0.2-2d | 2-15d | 15-150d
     seller_hash      TEXT,                       -- salted SHA-256 prefix (zero PII; deduplicates price-fixers)
+    item_fingerprint TEXT,                       -- SHA-256 of (base_item|ilvl|sorted mods) to detect relists & flips!
     corrupted        INTEGER NOT NULL DEFAULT 0,
     has_fractured    INTEGER NOT NULL DEFAULT 0,
     has_desecrated   INTEGER NOT NULL DEFAULT 0,
@@ -38,7 +39,9 @@ CREATE TABLE IF NOT EXISTS listings (
     first_seen_ts    BIGINT  NOT NULL,
     last_seen_ts     BIGINT  NOT NULL,
     last_verified_ts BIGINT  NOT NULL,           -- last direct /fetch confirmation
-    delisted_ts      BIGINT                      -- set ONLY when direct /fetch confirms listing is gone!
+    delisted_ts      BIGINT,                     -- set ONLY when direct /fetch confirms listing is gone!
+    exit_type        TEXT    NOT NULL DEFAULT 'active', -- active | relisted_same_seller | flipped_new_seller | fast_exit | mid_exit | stale_exit
+    relist_target_id TEXT                        -- points to newer listing_id if same item_fingerprint reappeared
 );
 
 CREATE TABLE IF NOT EXISTS item_mods (
@@ -119,6 +122,7 @@ CREATE TABLE IF NOT EXISTS rollout_mods (
 
 CREATE INDEX IF NOT EXISTS idx_listings_slot_seg ON listings(item_slot, base_item, segment, ilvl);
 CREATE INDEX IF NOT EXISTS idx_listings_verify ON listings(delisted_ts, last_verified_ts);
+CREATE INDEX IF NOT EXISTS idx_listings_fp ON listings(item_fingerprint, seller_hash, first_seen_ts);
 CREATE INDEX IF NOT EXISTS idx_listings_times ON listings(indexed_ts, first_seen_ts, delisted_ts);
 CREATE INDEX IF NOT EXISTS idx_currency_ts ON currency_prices(ts_unix, item_key);
 CREATE INDEX IF NOT EXISTS idx_floor_base ON base_floor_snapshots(base_item, segment, ts_unix);

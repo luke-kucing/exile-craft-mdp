@@ -240,6 +240,13 @@ def hash_seller(account_name: Optional[str], salt: str) -> Optional[str]:
     return hashlib.sha256(f"{salt}:{account_name}".encode("utf-8")).hexdigest()[:12]
 
 
+def compute_item_fingerprint(base_type: str, ilvl: int, parsed_mods: List[Tuple[Any, ...]]) -> str:
+    """Deterministic content hash of an item's exact identity (base + ilvl + sorted mods)."""
+    sig_parts = sorted(f"{r[2]}|{r[4] or ''}|{r[3]}" for r in parsed_mods)
+    blob = f"{base_type}|{ilvl}|" + "||".join(sig_parts)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
 def parse_iso_ts(iso_str: Optional[str]) -> Optional[int]:
     if not iso_str:
         return None
@@ -514,27 +521,30 @@ def upsert_trade_entries(
 
         acct = (listing.get("account") or {}).get("name")
         shash = hash_seller(acct, salt)
+        item_fp = compute_item_fingerprint(base_type, ilvl, parsed_mods)
         indexed_ts = parse_iso_ts(listing.get("indexed"))
 
         conn.execute(
             """
             INSERT INTO listings (
                 listing_id, league, item_slot, base_item, base_rank, item_class, ilvl, rarity,
-                segment, trade_status, price_band, seller_hash, corrupted, has_fractured,
+                segment, trade_status, price_band, seller_hash, item_fingerprint, corrupted, has_fractured,
                 has_desecrated, has_crafted, mod_count, price_amount, price_currency, price_div,
-                is_outlier, indexed_ts, first_seen_ts, last_seen_ts, last_verified_ts, delisted_ts
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                is_outlier, indexed_ts, first_seen_ts, last_seen_ts, last_verified_ts, delisted_ts, exit_type, relist_target_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', NULL)
             ON CONFLICT(listing_id) DO UPDATE SET
                 price_amount = excluded.price_amount,
                 price_currency = excluded.price_currency,
                 price_div = excluded.price_div,
+                item_fingerprint = excluded.item_fingerprint,
                 last_seen_ts = excluded.last_seen_ts,
                 last_verified_ts = excluded.last_verified_ts,
-                delisted_ts = NULL
+                delisted_ts = NULL,
+                exit_type = 'active'
             """,
             (
                 lid, league, slot, base_type, rank, slot, ilvl, rarity,
-                segment, trade_status, price_band, shash, corrupted, has_frac,
+                segment, trade_status, price_band, shash, item_fp, corrupted, has_frac,
                 has_desec, has_craft, mod_count, float(amt), cur, price_div,
                 is_outlier, indexed_ts, ts, ts, ts,
             ),
@@ -774,8 +784,64 @@ def verify_active_listings(
                     (ts, ts, lid),
                 )
                 delisted += 1
+    classify_exits(conn, league)
     conn.commit()
     return still_alive, delisted
+
+
+def classify_exits(conn: sqlite3.Connection, league: str) -> None:
+    """
+    Competing-risks exit classification on delisted items using `item_fingerprint` + `seller_hash` + age:
+      - `relisted_same_seller`: identical item_fingerprint reappeared under SAME seller (price change, NOT a sale!)
+      - `flipped_new_seller`  : identical item_fingerprint reappeared under DIFFERENT seller (100% confirmed sale/flip!)
+      - `fast_exit`           : vanished <= 48h after listing with no same-seller relist (high-confidence sale)
+      - `mid_exit`            : vanished 48h..96h after listing
+      - `stale_exit`          : vanished > 96h after listing (high withdrawal/re-craft probability)
+    """
+    rows = conn.execute(
+        """
+        SELECT listing_id, item_fingerprint, seller_hash, COALESCE(indexed_ts, first_seen_ts), delisted_ts
+        FROM listings
+        WHERE league = ? AND delisted_ts IS NOT NULL
+        """,
+        (league,),
+    ).fetchall()
+
+    for lid, fp, shash, start_ts, del_ts in rows:
+        relist_id = None
+        exit_type = None
+        if fp:
+            match = conn.execute(
+                """
+                SELECT listing_id, seller_hash
+                FROM listings
+                WHERE league = ? AND item_fingerprint = ? AND listing_id != ?
+                  AND first_seen_ts >= ?
+                ORDER BY first_seen_ts ASC
+                LIMIT 1
+                """,
+                (league, fp, lid, del_ts - 3600),
+            ).fetchone()
+            if match:
+                relist_id, new_seller = match
+                if shash and new_seller and shash == new_seller:
+                    exit_type = "relisted_same_seller"
+                else:
+                    exit_type = "flipped_new_seller"
+
+        if exit_type is None:
+            age_hrs = max(0.0, (del_ts - start_ts) / 3600.0)
+            if age_hrs <= 48.0:
+                exit_type = "fast_exit"
+            elif age_hrs <= 96.0:
+                exit_type = "mid_exit"
+            else:
+                exit_type = "stale_exit"
+
+        conn.execute(
+            "UPDATE listings SET exit_type = ?, relist_target_id = ? WHERE listing_id = ?",
+            (exit_type, relist_id, lid),
+        )
 
 
 def rank_bases_by_live_velocity(conn: sqlite3.Connection, slots: List[str], top_k: int) -> List[Tuple[str, str, int]]:
