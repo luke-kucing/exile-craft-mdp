@@ -27,7 +27,7 @@ use exile_craft_mdp::solver::policy_iteration::solve_policy_iteration;
 use exile_craft_mdp::solver::profiler::{profile_budget_policy, profile_stationary_policy};
 use exile_craft_mdp::solver::risk::{solve_budget_survival, solve_risk_averse};
 use exile_craft_mdp::solver::sensitivity::run_weight_sensitivity;
-use exile_craft_mdp::solver::validator::validate_policy_concrete;
+use exile_craft_mdp::solver::validator::{dump_concrete_rollouts, validate_policy_concrete};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -114,6 +114,24 @@ enum Commands {
         /// Number of real-item Monte Carlo trajectories to simulate
         #[arg(long, default_value_t = 2000)]
         rollouts: usize,
+    },
+
+    /// Dump relational concrete-item crafting trajectories (`mdp_rollouts.jsonl` + `rollout_mods.jsonl`) for Kumo / ML
+    DumpRollouts {
+        /// Path to craft specification TOML file
+        spec: PathBuf,
+
+        /// Output directory for JSONL relational tables
+        #[arg(long, default_value = "data/craftbench/rollouts")]
+        out_dir: PathBuf,
+
+        /// Number of concrete episodes to simulate
+        #[arg(long, default_value_t = 500)]
+        rollouts: usize,
+
+        /// RNG seed
+        #[arg(long, default_value_t = 2026)]
+        seed: u64,
     },
 
     /// Sync live RePoE JSON (base_items, mods, essences) and poe.ninja / poe2scout exchange prices
@@ -288,6 +306,20 @@ fn main() -> Result<()> {
             let spec = CraftSpec::load(&spec_path)?;
             let prices = load_prices(spec.game)?;
             cmd_validate(&dataset, &spec, &prices, rollouts, cli.json)
+        }
+        Commands::DumpRollouts {
+            spec: spec_path,
+            out_dir,
+            rollouts,
+            seed,
+        } => {
+            let spec = CraftSpec::load(&spec_path)?;
+            let prices = load_prices(spec.game)?;
+            let spec_id = spec_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("craft");
+            cmd_dump_rollouts(&dataset, &spec, spec_id, &prices, &out_dir, rollouts, seed, cli.json)
         }
         Commands::SyncData { .. } => unreachable!("handled before RepoeDataset::load"),
     }
@@ -1237,6 +1269,67 @@ fn cmd_validate(
         "Abstraction Delta:     {:+.2}{unit} ({:+.2}%) | Fallbacks: {}",
         report.abs_diff, report.rel_diff_pct, report.unsupported_action_fallbacks
     );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_dump_rollouts(
+    dataset: &RepoeDataset,
+    spec: &CraftSpec,
+    spec_id: &str,
+    prices: &PriceTable,
+    out_dir: &std::path::Path,
+    rollouts: usize,
+    seed: u64,
+    as_json: bool,
+) -> Result<()> {
+    let pool = ModPool::build(dataset, spec)?;
+    let track_w = spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
+    let track_h = spec.game == GameMode::Poe2
+        && (spec.has_method(CraftingMethod::HomogenisingExalt)
+            || spec.has_method(CraftingMethod::HomogenisingCoronation));
+    let bases: Vec<BuyInBase> = if spec.buy_in_bases.is_empty() {
+        vec![BuyInBase {
+            name: format!("Clean {}", pool.base.name),
+            cost: 0.05,
+            rarity: None,
+            initial_mods: Vec::new(),
+        }]
+    } else {
+        spec.buy_in_bases.clone()
+    };
+
+    let mut best = None;
+    let mut best_total = f64::INFINITY;
+    for b in bases {
+        let start = pool.state_from_buy_in_base(&b, spec, track_w, track_h)?;
+        let eng = ActionEngine::new(dataset, &pool, spec, prices.clone(), start, b.cost);
+        let g = MdpGraph::build(&pool, &eng, start);
+        let s = solve_policy_iteration(&g)?;
+        let tot = b.cost + s.start_cost(&g);
+        if tot < best_total {
+            best_total = tot;
+            best = Some((b, eng, g, s));
+        }
+    }
+    let (best_base, eng, graph, sol) = best.unwrap();
+    let summary = dump_concrete_rollouts(
+        dataset, &pool, spec, spec_id, &eng, &graph, &sol, &best_base, rollouts, seed, out_dir,
+    )?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+    } else {
+        println!(
+            "Dumped {} completed episodes ({} step rows, {} mod rows) -> {} | MDP V*={:.2}d, Concrete Mean={:.2}d, Mean Residual dV={:+.2}d",
+            summary.completed_episodes,
+            summary.step_rows,
+            summary.mod_rows,
+            out_dir.display(),
+            summary.mdp_expected_cost,
+            summary.concrete_mean_cost,
+            summary.mean_residual_dv,
+        );
+    }
     Ok(())
 }
 

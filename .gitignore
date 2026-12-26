@@ -4,6 +4,7 @@
 /app/src-tauri/target
 /app/src-tauri/gen
 /data/live/repoe
+/data/craftbench
 /data/live/base_items.json
 /data/live/mods.json
 /data/live/essences.json

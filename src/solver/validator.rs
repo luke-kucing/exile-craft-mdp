@@ -177,6 +177,249 @@ pub fn validate_policy_concrete(
     }
 }
 
+/// Relational row for Paper 2 (`mdp_rollouts` table: exact concrete state vs. abstract MDP V*).
+#[derive(Debug, Clone, Serialize)]
+pub struct RolloutStepRecord {
+    pub episode_id: u64,
+    pub step: u32,
+    pub spec_id: String,
+    pub base_item: String,
+    pub ilvl: u32,
+    pub rarity: ItemRarity,
+    pub open_p: u8,
+    pub open_s: u8,
+    pub mod_count: usize,
+    pub action_taken: String,
+    pub action_cost: f64,
+    pub mdp_v_abs: f64,
+    pub realized_rem_cost: f64,
+    pub residual_dv: f64,
+    pub reached_goal: bool,
+    pub abstract_state_label: String,
+}
+
+/// Relational row for Paper 2 (`rollout_mods` table: concrete RePoE mods per rollout step).
+#[derive(Debug, Clone, Serialize)]
+pub struct RolloutModRecord {
+    pub episode_id: u64,
+    pub step: u32,
+    pub mod_idx: u8,
+    pub mod_id: String,
+    pub primary_group: String,
+    pub side: AffixSide,
+    pub tier: u32,
+    pub required_level: u32,
+    pub fractured: bool,
+    pub desecrated: bool,
+    pub crafted: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RolloutDumpSummary {
+    pub spec_id: String,
+    pub rollouts: usize,
+    pub completed_episodes: usize,
+    pub step_rows: usize,
+    pub mod_rows: usize,
+    pub mdp_expected_cost: f64,
+    pub concrete_mean_cost: f64,
+    pub mean_residual_dv: f64,
+}
+
+/// Generate relational concrete-item rollout tables (`mdp_rollouts.jsonl` + `rollout_mods.jsonl`)
+/// directly from full RePoE pools for Kumo Relational residual value learning (Paper 2).
+#[allow(clippy::too_many_arguments)]
+pub fn dump_concrete_rollouts(
+    dataset: &RepoeDataset,
+    pool: &ModPool,
+    spec: &CraftSpec,
+    spec_id: &str,
+    engine: &ActionEngine,
+    graph: &MdpGraph,
+    sol: &PolicySolution,
+    start_base: &BuyInBase,
+    rollouts: usize,
+    seed: u64,
+    out_dir: &std::path::Path,
+) -> anyhow::Result<RolloutDumpSummary> {
+    use std::fs::{self, File};
+    use std::io::{BufWriter, Write};
+
+    fs::create_dir_all(out_dir)?;
+    let track_w = spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
+    let track_h = spec.game == GameMode::Poe2
+        && (spec.has_method(CraftingMethod::HomogenisingExalt)
+            || spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+    let state_to_id: HashMap<CraftState, usize> = graph
+        .states
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| (s, i))
+        .collect();
+
+    let template = build_concrete_base_item(pool, spec, start_base);
+
+    struct EpOut {
+        reached: bool,
+        total_cost: f64,
+        steps: Vec<RolloutStepRecord>,
+        mods: Vec<RolloutModRecord>,
+    }
+
+    let episodes: Vec<EpOut> = (0..rollouts)
+        .into_par_iter()
+        .map(|trial| {
+            let episode_id = seed.wrapping_mul(1_000_000) + trial as u64;
+            let mut rng = SmallRng::seed_from_u64(seed.wrapping_add(trial as u64 * 0x9E37_79B9));
+            let mut item = template.clone();
+            let mut cost_so_far = 0.0f64;
+            let mut raw_steps: Vec<(RolloutStepRecord, f64)> = Vec::new();
+            let mut ep_mods: Vec<RolloutModRecord> = Vec::new();
+            let mut reached = false;
+            let max_steps = 4_000;
+
+            for step in 0..max_steps {
+                let abs = abstract_concrete_item(&item, pool, track_w, track_h);
+                if pool.goal.is_goal(&abs) {
+                    reached = true;
+                    break;
+                }
+                let Some(&sid) = state_to_id.get(&abs) else {
+                    break;
+                };
+                let Some(ai) = sol.policy[sid] else {
+                    break;
+                };
+                let act = &graph.actions[sid][ai];
+                let mdp_v_abs = sol.values[sid];
+
+                for (mi, cm) in item.mods.iter().enumerate() {
+                    ep_mods.push(RolloutModRecord {
+                        episode_id,
+                        step: step as u32,
+                        mod_idx: mi as u8,
+                        mod_id: cm.mod_id.clone(),
+                        primary_group: cm.primary_group.clone(),
+                        side: cm.side,
+                        tier: cm.tier,
+                        required_level: cm.required_level,
+                        fractured: cm.fractured,
+                        desecrated: cm.desecrated,
+                        crafted: cm.crafted,
+                    });
+                }
+
+                raw_steps.push((
+                    RolloutStepRecord {
+                        episode_id,
+                        step: step as u32,
+                        spec_id: spec_id.to_string(),
+                        base_item: item.base_name.clone(),
+                        ilvl: item.ilvl,
+                        rarity: item.rarity,
+                        open_p: abs.open_p,
+                        open_s: abs.open_s,
+                        mod_count: item.mods.len(),
+                        action_taken: act.name.clone(),
+                        action_cost: act.cost,
+                        mdp_v_abs,
+                        realized_rem_cost: 0.0,
+                        residual_dv: 0.0,
+                        reached_goal: false,
+                        abstract_state_label: abs.describe(&pool.goal.targets),
+                    },
+                    cost_so_far,
+                ));
+
+                cost_so_far += act.cost;
+                if act.is_reset {
+                    item = template.clone();
+                    continue;
+                }
+                let ok = apply_concrete_action(
+                    &mut item,
+                    &act.name,
+                    dataset,
+                    pool,
+                    spec,
+                    engine,
+                    &state_to_id,
+                    &sol.values,
+                    track_w,
+                    track_h,
+                    &mut rng,
+                );
+                if !ok {
+                    break;
+                }
+            }
+
+            let mut steps = Vec::with_capacity(raw_steps.len());
+            for (mut rec, c_before) in raw_steps {
+                let rem = (cost_so_far - c_before).max(0.0);
+                rec.realized_rem_cost = rem;
+                rec.residual_dv = rem - rec.mdp_v_abs;
+                rec.reached_goal = reached;
+                steps.push(rec);
+            }
+
+            EpOut {
+                reached,
+                total_cost: cost_so_far,
+                steps,
+                mods: ep_mods,
+            }
+        })
+        .collect();
+
+    let steps_path = out_dir.join(format!("{spec_id}_mdp_rollouts.jsonl"));
+    let mods_path = out_dir.join(format!("{spec_id}_rollout_mods.jsonl"));
+    let mut sw = BufWriter::new(File::create(&steps_path)?);
+    let mut mw = BufWriter::new(File::create(&mods_path)?);
+
+    let mut completed_episodes = 0usize;
+    let mut step_rows = 0usize;
+    let mut mod_rows = 0usize;
+    let mut sum_cost = 0.0f64;
+    let mut sum_dv = 0.0f64;
+
+    for ep in &episodes {
+        if !ep.reached {
+            continue;
+        }
+        completed_episodes += 1;
+        sum_cost += ep.total_cost;
+        for st in &ep.steps {
+            serde_json::to_writer(&mut sw, st)?;
+            sw.write_all(b"\n")?;
+            step_rows += 1;
+            sum_dv += st.residual_dv;
+        }
+        for md in &ep.mods {
+            serde_json::to_writer(&mut mw, md)?;
+            mw.write_all(b"\n")?;
+            mod_rows += 1;
+        }
+    }
+    sw.flush()?;
+    mw.flush()?;
+
+    let denom_ep = completed_episodes.max(1) as f64;
+    let denom_st = step_rows.max(1) as f64;
+
+    Ok(RolloutDumpSummary {
+        spec_id: spec_id.to_string(),
+        rollouts,
+        completed_episodes,
+        step_rows,
+        mod_rows,
+        mdp_expected_cost: sol.start_cost(graph),
+        concrete_mean_cost: sum_cost / denom_ep,
+        mean_residual_dv: sum_dv / denom_st,
+    })
+}
+
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
