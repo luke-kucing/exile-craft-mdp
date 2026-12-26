@@ -1,0 +1,34 @@
+{
+  "creators": [
+    {
+      "name": "fubgun",
+      "youtube_channel_id": "",
+      "focus_slots": ["bow", "quiver", "body_armour", "gloves", "boots", "ring"],
+      "notes": "Add YouTube UC... channel_id to enable automatic public RSS event ingestion"
+    },
+    {
+      "name": "sushipoe",
+      "youtube_channel_id": "",
+      "focus_slots": ["trap", "gloves", "body_armour", "wand", "amulet", "ring"],
+      "notes": "High-end mirror & endgame crafting creator; boosts tracked bases when guides drop"
+    },
+    {
+      "name": "crouching_tuna",
+      "youtube_channel_id": "",
+      "focus_slots": ["body_armour", "helmet", "boots", "amulet", "belt"],
+      "notes": "League-start & endgame build creator"
+    }
+  ],
+  "manual_events": [
+    {
+      "event_id": "patch_1_0_0c_sanguar",
+      "event_ts": 1798200000,
+      "creator": "ggg_patch",
+      "title": "PoE2 1.0.0c Forgemark Sanguar Resin / Thread / Oil Rename & Balance",
+      "url": "https://www.pathofexile.com",
+      "matched_slots": ["body_armour", "gloves", "trap", "bow", "amulet", "ring"],
+      "matched_bases": ["Vile Robe", "Sirenscale Gloves", "Heavy Trap", "Gemini Bow"],
+      "notes": "Baseline patch shock reference for Paper 3 event-study analysis"
+    }
+  ]
+}

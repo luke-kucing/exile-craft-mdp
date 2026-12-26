@@ -1,38 +1,28 @@
-# `PoE2-CraftBench` Research Kit (Exact SSP MDPs × NVIDIA Kumo)
+# `PoE2-CraftBench` v2 Research Kit (Exact SSP MDPs × NVIDIA Kumo)
 
-This directory contains the relational schema, polite economy/trade collector, and rollout ingestion pipeline supporting all three arXiv research tracks:
-1. **Paper 1 (Decision-Focused Optimal Stopping):** Optimizer's Curse when plugging Kumo Relational price predictions (both **buy-in bases** and **finished/near-miss rares**) into Bellman stopping.
-2. **Paper 2 (Neuro-Symbolic Residual Value Functions):** Zero-scraping concrete-item residual learning $\widehat{\Delta V}(x) = V_{\text{concrete}}(x) - V_{\text{MDP}}(\phi(x))$ on full 18,770-mod upstream RePoE.
-3. **Paper 3 (Market Efficiency & Arbitrage Bounds):** Testing whether live player markets obey exact stochastic production cost frontiers $(C^*_{\text{EV}}, C^*_{\text{p90}})$ and forecasting spreads with Kumo Forecast + Relational.
+Adversarially hardened relational dataset pipeline supporting all 3 arXiv papers:
+- **Instant Buyout Only (`--status securable`) by default:** Binding Merchant Tab asks (no fake whisper price-fixers, and listings remain live 24/7 while sellers are offline so delisting = real market exit!).
+- **Top 10 bases × 12 crafting slots (`120` verified RePoE bases)** covering all 6 armour defense archetypes (`AR`, `EV`, `ES`, `AR/EV`, `AR/ES`, `EV/ES`), Focuses, Quivers, Belts, Amulets, Rings, Bows, Traps, and Wands.
+- **Category-pooled 3-price-band queries (`0.2-2d`, `2-15d`, `15-150d`):** Automatically excludes `99 mirror` meme tabs and captures unbiased market share across all archetypes in 4 searches/slot.
+- **True `/fetch` survival verifier (`--mode verify`):** Direct ID re-checks (`0` searches) so "pushed off page 1" is never mistaken for a sale.
+- **Dynamic 4-bucket GGG rate limiter** (`10s / 60s / 300s / 21600s` windows) + **self-calibrating hot-base velocity promotion** + `meta_watchlist.json` creator shock log.
 
 ---
 
 ## Quickstart
 
-### Track A — Paper 2 Concrete Rollout Dataset (Works Offline Today, Zero Trade Calls)
+### Track A — Paper 2 Concrete Rollout Dataset (Offline, Zero Trade Calls)
 ```bash
-# 1. Generate relational concrete-item trajectories on full 18,770-mod RePoE
-./target/release/exile-craft-mdp \
-  --repoe-dir data/live/repoe --prices data/live/prices.json \
+./target/release/exile-craft-mdp --repoe-dir data/live/repoe --prices data/live/prices.json \
   dump-rollouts examples/poe2_vile_robe_es_full_repoe.toml --rollouts 1000
-
-./target/release/exile-craft-mdp \
-  --repoe-dir data/live/repoe --prices data/live/prices.json \
-  dump-rollouts examples/poe2_gemini_bow_phys_full_repoe.toml --rollouts 1000
-
-# 2. Ingest into SQLite + export normalized CSV / Parquet tables for raw Kumo Engine
 python3 research/collector.py --mode export
 ```
 
-### Track B — Papers 1 & 3 Live Market Collector (Bases + Fractured Bases + Finished Rares + Mats)
+### Track B — Papers 1 & 3 Live Instant-Buyout Market Collector
 ```bash
-# Hourly currency/mat snapshot (poe.ninja + poe2scout)
-python3 research/collector.py --mode economy --league "Conquerors of Wraeclast"
+# Single quick smoke test on gloves & traps
+python3 research/collector.py --mode all --slots gloves,trap --max-items 20 --floor-batch 4
 
-# Polite background collector: top 5 bases × 9 slots (45 bases) × 4 segments (clean/magic/fractured/rare)
-python3 research/collector.py --mode all --league "Conquerors of Wraeclast" --top-k 5 --interval-min 60
-
-# Or focus on specific slots (e.g., gloves, trap, body_armour, bow, ring)
-python3 research/collector.py --mode all --slots gloves,trap,body_armour,bow,ring --top-k 5 --interval-min 60
+# Polite continuous background collector (every 30 min, ~40-50 searches/hr, well below GGG's 100/hr cap)
+python3 research/collector.py --mode all --interval-min 30 --floor-batch 12 --verify-batch 100
 ```
-*(Optional: `pip install -r research/requirements.txt` enables direct Parquet export via DuckDB for zero-copy ingestion into raw Kumo Engine.)*

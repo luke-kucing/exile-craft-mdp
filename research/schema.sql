@@ -1,4 +1,4 @@
--- PoE2-CraftBench Unified Relational Schema (SQLite & DuckDB compatible; exports 1:1 to Parquet for raw NVIDIA Kumo Engine)
+-- PoE2-CraftBench v2 Unified Relational Schema (SQLite & DuckDB compatible; 1:1 Parquet export for raw NVIDIA Kumo Engine)
 
 CREATE TABLE IF NOT EXISTS currency_prices (
     ts_unix        BIGINT NOT NULL,
@@ -13,39 +13,73 @@ CREATE TABLE IF NOT EXISTS currency_prices (
 );
 
 CREATE TABLE IF NOT EXISTS listings (
-    listing_id      TEXT    PRIMARY KEY,
-    league          TEXT    NOT NULL,
-    item_slot       TEXT    NOT NULL, -- body_armour | gloves | boots | helmet | bow | trap | wand | amulet | ring
-    base_item       TEXT    NOT NULL,
-    base_rank       INTEGER NOT NULL DEFAULT 1, -- 1..5 within item_slot
-    item_class      TEXT,
-    ilvl            INTEGER NOT NULL,
-    rarity          TEXT    NOT NULL, -- normal | magic | rare
-    segment         TEXT    NOT NULL, -- clean_base | magic_base | fractured_base | finished_rare
-    corrupted       INTEGER NOT NULL DEFAULT 0,
-    has_fractured   INTEGER NOT NULL DEFAULT 0,
-    has_desecrated  INTEGER NOT NULL DEFAULT 0,
-    has_crafted     INTEGER NOT NULL DEFAULT 0,
-    mod_count       INTEGER NOT NULL DEFAULT 0,
-    price_amount    DOUBLE  NOT NULL,
-    price_currency  TEXT    NOT NULL,
-    price_div       DOUBLE  NOT NULL,
-    first_seen_ts   BIGINT  NOT NULL,
-    last_seen_ts    BIGINT  NOT NULL,
-    delisted_ts     BIGINT           -- NULL while active; set when listing vanishes in a later poll
+    listing_id       TEXT    PRIMARY KEY,
+    league           TEXT    NOT NULL,
+    item_slot        TEXT    NOT NULL,
+    base_item        TEXT    NOT NULL,
+    base_rank        INTEGER NOT NULL DEFAULT 0, -- 1..10 within slot (0 = long-tail/other)
+    item_class       TEXT,
+    ilvl             INTEGER NOT NULL,
+    rarity           TEXT    NOT NULL,           -- normal | magic | rare
+    segment          TEXT    NOT NULL,           -- clean_base | magic_base | fractured_base | finished_rare
+    trade_status     TEXT    NOT NULL,           -- securable (Instant Buyout) | available | any
+    price_band       TEXT    NOT NULL,           -- floor | 0.2-2d | 2-15d | 15-150d
+    seller_hash      TEXT,                       -- salted SHA-256 prefix (zero PII; deduplicates price-fixers)
+    corrupted        INTEGER NOT NULL DEFAULT 0,
+    has_fractured    INTEGER NOT NULL DEFAULT 0,
+    has_desecrated   INTEGER NOT NULL DEFAULT 0,
+    has_crafted      INTEGER NOT NULL DEFAULT 0,
+    mod_count        INTEGER NOT NULL DEFAULT 0,
+    price_amount     DOUBLE  NOT NULL,
+    price_currency   TEXT    NOT NULL,
+    price_div        DOUBLE  NOT NULL,
+    is_outlier       INTEGER NOT NULL DEFAULT 0, -- non-destructive outlier/stale-meme flag
+    indexed_ts       BIGINT,                     -- exact listing creation time from GGG API
+    first_seen_ts    BIGINT  NOT NULL,
+    last_seen_ts     BIGINT  NOT NULL,
+    last_verified_ts BIGINT  NOT NULL,           -- last direct /fetch confirmation
+    delisted_ts      BIGINT                      -- set ONLY when direct /fetch confirms listing is gone!
 );
 
 CREATE TABLE IF NOT EXISTS item_mods (
     listing_id      TEXT    NOT NULL,
     mod_idx         INTEGER NOT NULL,
-    mod_kind        TEXT    NOT NULL, -- explicit | fractured | desecrated | crafted | implicit | enchant
+    mod_kind        TEXT    NOT NULL, -- fractured | desecrated | crafted | explicit | implicit | rune
     raw_text        TEXT    NOT NULL,
     parsed_group    TEXT,
-    side            TEXT,             -- prefix | suffix
+    side            TEXT,
     tier            INTEGER,
     required_level  INTEGER,
     PRIMARY KEY (listing_id, mod_idx),
     FOREIGN KEY (listing_id) REFERENCES listings(listing_id)
+);
+
+CREATE TABLE IF NOT EXISTS base_floor_snapshots (
+    ts_unix        BIGINT  NOT NULL,
+    league         TEXT    NOT NULL,
+    item_slot      TEXT    NOT NULL,
+    base_item      TEXT    NOT NULL,
+    ilvl_min       INTEGER NOT NULL,
+    segment        TEXT    NOT NULL, -- clean_base | magic_base | fractured_base
+    trade_status   TEXT    NOT NULL,
+    sample_count   INTEGER NOT NULL,
+    unique_sellers INTEGER NOT NULL,
+    min_div        DOUBLE  NOT NULL,
+    p25_div        DOUBLE  NOT NULL, -- robust buy-in floor (immune to single fake/mispriced listing)
+    median_div     DOUBLE  NOT NULL,
+    PRIMARY KEY (ts_unix, league, base_item, ilvl_min, segment)
+);
+
+CREATE TABLE IF NOT EXISTS meta_events (
+    event_id      TEXT   PRIMARY KEY,
+    event_ts      BIGINT NOT NULL,
+    source        TEXT   NOT NULL, -- youtube_rss | manual_watchlist
+    creator       TEXT   NOT NULL,
+    title         TEXT   NOT NULL,
+    url           TEXT,
+    matched_slots TEXT,            -- comma-separated slots
+    matched_bases TEXT,            -- comma-separated base items
+    notes         TEXT
 );
 
 CREATE TABLE IF NOT EXISTS mdp_rollouts (
@@ -83,6 +117,9 @@ CREATE TABLE IF NOT EXISTS rollout_mods (
     PRIMARY KEY (episode_id, step, mod_idx)
 );
 
-CREATE INDEX IF NOT EXISTS idx_listings_base_seg ON listings(item_slot, base_item, segment, ilvl);
-CREATE INDEX IF NOT EXISTS idx_listings_times ON listings(first_seen_ts, delisted_ts);
+CREATE INDEX IF NOT EXISTS idx_listings_slot_seg ON listings(item_slot, base_item, segment, ilvl);
+CREATE INDEX IF NOT EXISTS idx_listings_verify ON listings(delisted_ts, last_verified_ts);
+CREATE INDEX IF NOT EXISTS idx_listings_times ON listings(indexed_ts, first_seen_ts, delisted_ts);
 CREATE INDEX IF NOT EXISTS idx_currency_ts ON currency_prices(ts_unix, item_key);
+CREATE INDEX IF NOT EXISTS idx_floor_base ON base_floor_snapshots(base_item, segment, ts_unix);
+CREATE INDEX IF NOT EXISTS idx_meta_ts ON meta_events(event_ts, creator);
