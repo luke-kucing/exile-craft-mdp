@@ -241,10 +241,114 @@ def hash_seller(account_name: Optional[str], salt: str) -> Optional[str]:
 
 
 def compute_item_fingerprint(base_type: str, ilvl: int, parsed_mods: List[Tuple[Any, ...]]) -> str:
-    """Deterministic content hash of an item's exact identity (base + ilvl + sorted mods)."""
-    sig_parts = sorted(f"{r[2]}|{r[4] or ''}|{r[3]}" for r in parsed_mods)
+    """
+    Deterministic content hash of an item's immutable/crafted affix identity.
+    Excludes socketable `rune` mods so swapping Iron Runes / Soul Cores never breaks flip detection!
+    """
+    sig_parts = sorted(
+        f"{r[2]}|{r[4] or ''}|{r[3]}"
+        for r in parsed_mods
+        if r[2] != "rune"
+    )
     blob = f"{base_type}|{ilvl}|" + "||".join(sig_parts)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+# Canonical Trade2 normalized stat-text patterns -> RePoE primary_group (bridges Kumo <-> exile-craft-mdp!)
+CANONICAL_STAT_TO_REPOE: List[Tuple[str, str, Optional[str]]] = [
+    ("#% increased physical damage", "LocalPhysicalDamagePercent", "prefix"),
+    ("adds # to # physical damage", "PhysicalDamage", "prefix"),
+    ("#% increased physical damage and +# to accuracy rating", "LocalIncreasedPhysicalDamagePercentAndAccuracyRating", "prefix"),
+    ("+# to maximum energy shield", "BaseLocalDefences", "prefix"),
+    ("#% increased energy shield", "DefencesPercent", "prefix"),
+    ("#% increased armour", "DefencesPercent", "prefix"),
+    ("#% increased evasion rating", "DefencesPercent", "prefix"),
+    ("#% increased armour and evasion", "DefencesPercent", "prefix"),
+    ("#% increased armour and energy shield", "DefencesPercent", "prefix"),
+    ("#% increased evasion and energy shield", "DefencesPercent", "prefix"),
+    ("+# to maximum life", "IncreasedLife", "prefix"),
+    ("+# to maximum mana", "IncreasedMana", "prefix"),
+    ("+# to spirit", "BaseSpirit", "prefix"),
+    ("#% increased attack speed", "IncreasedAttackSpeed", "suffix"),
+    ("#% increased cast speed", "CastSpeed", "suffix"),
+    ("#% increased movement speed", "MovementVelocity", "prefix"),
+    ("#% increased spell damage", "SpellDamage", "prefix"),
+    ("#% increased ignite magnitude", "AilmentMagnitude", "prefix"),
+    ("#% increased magnitude of ailments you inflict", "AilmentEffect", None),
+    ("+#% to fire resistance", "FireResistance", "suffix"),
+    ("+#% to cold resistance", "ColdResistance", "suffix"),
+    ("+#% to lightning resistance", "LightningResistance", "suffix"),
+    ("+#% to chaos resistance", "ChaosResistance", "suffix"),
+    ("+# to strength", "Strength", "suffix"),
+    ("+# to dexterity", "Dexterity", "suffix"),
+    ("+# to intelligence", "Intelligence", "suffix"),
+    ("+# to level of all", "IncreaseSocketedGemLevel", "suffix"),
+    ("+#% to critical damage bonus", "CriticalStrikeMultiplier", "suffix"),
+    ("#% increased critical hit chance", "CriticalStrikeChanceIncrease", "suffix"),
+    ("adds # to # fire damage", "FireDamage", "prefix"),
+    ("adds # to # cold damage", "ColdDamage", "prefix"),
+    ("adds # to # lightning damage", "LightningDamage", "prefix"),
+    ("#% increased elemental damage with attacks", "IncreasedWeaponElementalDamagePercent", "prefix"),
+    ("+# to accuracy rating", "IncreasedAccuracy", "prefix"),
+    ("#% increased rarity of items found", "ItemFoundRarityIncrease", None),
+]
+
+
+def normalize_stat_text(text: str) -> str:
+    import re
+
+    t = text.lower().strip()
+    t = re.sub(r"\[([^\]|]+)\|([^\]]+)\]", r"\2", t)
+    t = re.sub(r"\[([^\]]+)\]", r"\1", t)
+    t = re.sub(r"\b\d+(?:\.\d+)?\b", "#", t)
+    t = re.sub(r"\s+", " ", t)
+    return t
+
+
+def infer_repoe_group_from_text(stat_text: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    norm = normalize_stat_text(stat_text)
+    for pat, grp, side in CANONICAL_STAT_TO_REPOE:
+        if norm == pat or pat in norm:
+            return grp, side, "canonical"
+    return None, None, None
+
+
+def sync_stat_map(conn: sqlite3.Connection) -> int:
+    """Fetch GGG `/api/trade2/data/stats` and populate the `stat_map` bridge table (Trade2 hash <-> RePoE group)."""
+    data, _ = http_json("https://www.pathofexile.com/api/trade2/data/stats", min_delay=0.3)
+    rows = []
+    for grp in data.get("result", []):
+        for entry in grp.get("entries", []):
+            raw_id = str(entry.get("id") or "")
+            text = str(entry.get("text") or "")
+            if not raw_id or not text:
+                continue
+            repoe_grp, side, method = infer_repoe_group_from_text(text)
+            # Store both `explicit.stat_...` and `stat.explicit.stat_...` keys so direct joins always hit!
+            rows.append((raw_id, text, repoe_grp, side, method))
+            if not raw_id.startswith("stat."):
+                rows.append((f"stat.{raw_id}", text, repoe_grp, side, method))
+    conn.executemany(
+        "INSERT OR REPLACE INTO stat_map (stat_hash, stat_text, repoe_group, side, match_method) VALUES (?, ?, ?, ?, ?)",
+        rows,
+    )
+    # Backfill `item_mods.repoe_group` for any already-collected rows
+    conn.execute(
+        """
+        UPDATE item_mods
+        SET repoe_group = (SELECT sm.repoe_group FROM stat_map sm WHERE sm.stat_hash = item_mods.parsed_group)
+        WHERE repoe_group IS NULL AND parsed_group IS NOT NULL
+        """
+    )
+    conn.commit()
+    return len(rows)
+
+
+def load_stat_map_cache(conn: sqlite3.Connection) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for sh, rg in conn.execute("SELECT stat_hash, repoe_group FROM stat_map WHERE repoe_group IS NOT NULL"):
+        out[sh] = rg
+    return out
 
 
 def parse_iso_ts(iso_str: Optional[str]) -> Optional[int]:
@@ -433,9 +537,11 @@ def upsert_trade_entries(
     rates: Dict[str, float],
     salt: str,
     ts: int,
+    stat_cache: Optional[Dict[str, str]] = None,
 ) -> List[Tuple[str, float]]:
-    """Store fetched PoE2 Trade2 items and return `[(seller_hash, price_div), ...]`."""
+    """Store fetched PoE2 Trade2 items, record any in-place reprices, and return `[(seller_hash, price_div), ...]`."""
     observed: List[Tuple[str, float]] = []
+    stat_cache = stat_cache or {}
     for entry in entries:
         if not entry:
             continue
@@ -512,9 +618,16 @@ def upsert_trade_entries(
                             tier_num = int(t_str[1:])
                         if isinstance(m_info.get("level"), int):
                             req_lvl = m_info["level"]
-                    parsed_mods.append((lid, idx, mkind, desc, stat_hash, side, tier_num, req_lvl))
+                    repoe_grp = stat_cache.get(stat_hash) if stat_hash else None
+                    if repoe_grp is None:
+                        repoe_grp, inferred_side, _ = infer_repoe_group_from_text(desc)
+                        if side is None:
+                            side = inferred_side
+                    parsed_mods.append((lid, idx, mkind, desc, stat_hash, repoe_grp, side, tier_num, req_lvl))
                 else:
-                    parsed_mods.append((lid, idx, fallback_kind, str(entry_m), None, None, None, None))
+                    desc = str(entry_m)
+                    repoe_grp, inferred_side, _ = infer_repoe_group_from_text(desc)
+                    parsed_mods.append((lid, idx, fallback_kind, desc, None, repoe_grp, inferred_side, None, None))
                 idx += 1
 
         mod_count = sum(1 for r in parsed_mods if r[2] in ("explicit", "fractured", "desecrated", "crafted"))
@@ -524,18 +637,31 @@ def upsert_trade_entries(
         item_fp = compute_item_fingerprint(base_type, ilvl, parsed_mods)
         indexed_ts = parse_iso_ts(listing.get("indexed"))
 
+        # Check for in-place reprice on an already-known listing_id
+        prev_row = conn.execute("SELECT price_div FROM listings WHERE listing_id = ?", (lid,)).fetchone()
+        reprice_bump = 0
+        if prev_row is not None and abs(float(prev_row[0]) - price_div) > 1e-4:
+            old_p = float(prev_row[0])
+            conn.execute(
+                "INSERT OR IGNORE INTO listing_price_events (listing_id, ts_unix, old_price_div, new_price_div, delta_div) VALUES (?, ?, ?, ?, ?)",
+                (lid, ts, old_p, price_div, price_div - old_p),
+            )
+            reprice_bump = 1
+
         conn.execute(
             """
             INSERT INTO listings (
                 listing_id, league, item_slot, base_item, base_rank, item_class, ilvl, rarity,
                 segment, trade_status, price_band, seller_hash, item_fingerprint, corrupted, has_fractured,
                 has_desecrated, has_crafted, mod_count, price_amount, price_currency, price_div,
-                is_outlier, indexed_ts, first_seen_ts, last_seen_ts, last_verified_ts, delisted_ts, exit_type, relist_target_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'active', NULL)
+                reprice_count, is_outlier, indexed_ts, first_seen_ts, last_seen_ts, last_verified_ts,
+                delisted_ts, exit_type, relist_target_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, 'active', NULL)
             ON CONFLICT(listing_id) DO UPDATE SET
                 price_amount = excluded.price_amount,
                 price_currency = excluded.price_currency,
                 price_div = excluded.price_div,
+                reprice_count = listings.reprice_count + ?,
                 item_fingerprint = excluded.item_fingerprint,
                 last_seen_ts = excluded.last_seen_ts,
                 last_verified_ts = excluded.last_verified_ts,
@@ -546,14 +672,14 @@ def upsert_trade_entries(
                 lid, league, slot, base_type, rank, slot, ilvl, rarity,
                 segment, trade_status, price_band, shash, item_fp, corrupted, has_frac,
                 has_desec, has_craft, mod_count, float(amt), cur, price_div,
-                is_outlier, indexed_ts, ts, ts, ts,
+                is_outlier, indexed_ts, ts, ts, ts, reprice_bump,
             ),
         )
 
         conn.execute("DELETE FROM item_mods WHERE listing_id = ?", (lid,))
         if parsed_mods:
             conn.executemany(
-                "INSERT INTO item_mods VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO item_mods VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 parsed_mods,
             )
         observed.append((shash or lid, price_div))
@@ -575,6 +701,7 @@ def collect_category_band(
     salt: str,
     min_delay: float,
     cookie: Optional[str],
+    stat_cache: Optional[Dict[str, str]] = None,
 ) -> int:
     """Category-pooled instant-buyout query covering ALL endgame bases in `slot` in a single search!"""
     ts = int(time.time())
@@ -627,7 +754,7 @@ def collect_category_band(
             cookie=cookie,
         )
         obs = upsert_trade_entries(
-            conn, fr.get("result") or [], league, slot, segment, trade_status, band_name, rates, salt, ts
+            conn, fr.get("result") or [], league, slot, segment, trade_status, band_name, rates, salt, ts, stat_cache
         )
         total += len(obs)
     conn.commit()
@@ -653,6 +780,7 @@ def collect_base_floor(
     salt: str,
     min_delay: float,
     cookie: Optional[str],
+    stat_cache: Optional[Dict[str, str]] = None,
 ) -> Optional[Tuple[int, float, float]]:
     """Cheap 2-request probe (1 search + 1 fetch of 10 cheapest) computing seller-deduplicated p25/median floor."""
     ts = int(time.time())
@@ -697,7 +825,7 @@ def collect_base_floor(
         cookie=cookie,
     )
     obs = upsert_trade_entries(
-        conn, fr.get("result") or [], league, slot, segment, trade_status, "floor", rates, salt, ts
+        conn, fr.get("result") or [], league, slot, segment, trade_status, "floor", rates, salt, ts, stat_cache
     )
     if not obs:
         return None
@@ -730,19 +858,19 @@ def verify_active_listings(
     league: str,
     max_checks: int,
     min_age_sec: int,
+    rates: Dict[str, float],
     min_delay: float,
     cookie: Optional[str],
-) -> Tuple[int, int]:
+) -> Tuple[int, int, int]:
     """
     True survival/delisting verifier using direct `GET /api/trade2/fetch/{ids}` (0 searches!).
-    Because `securable` Merchant Tab items stay listed 24/7 even when the seller is offline,
-    a missing/null result on `/fetch` is a genuine market exit (sold or explicitly pulled)!
+    Also detects and logs in-place price edits into `listing_price_events`!
     """
     ts = int(time.time())
     cutoff = ts - min_age_sec
     cur = conn.execute(
         """
-        SELECT listing_id
+        SELECT listing_id, price_div
         FROM listings
         WHERE league = ? AND delisted_ts IS NULL AND last_verified_ts <= ?
         ORDER BY last_verified_ts ASC
@@ -750,12 +878,15 @@ def verify_active_listings(
         """,
         (league, cutoff, max_checks),
     )
-    ids = [r[0] for r in cur.fetchall()]
-    if not ids:
-        return 0, 0
+    rows = cur.fetchall()
+    if not rows:
+        return 0, 0, 0
 
+    stored_price = {r[0]: float(r[1]) for r in rows}
+    ids = [r[0] for r in rows]
     still_alive = 0
     delisted = 0
+    repriced = 0
     for i in range(0, len(ids), 10):
         batch = ids[i : i + 10]
         try:
@@ -769,14 +900,34 @@ def verify_active_listings(
             print(f"  [verify] batch error: {e}", file=sys.stderr)
             continue
 
-        found_ids = set()
+        found_map: Dict[str, Dict[str, Any]] = {}
         for entry in fr.get("result") or []:
             if entry and entry.get("id"):
-                found_ids.add(entry["id"])
+                found_map[entry["id"]] = entry
 
         for lid in batch:
-            if lid in found_ids:
-                conn.execute("UPDATE listings SET last_verified_ts = ? WHERE listing_id = ?", (ts, lid))
+            if lid in found_map:
+                entry = found_map[lid]
+                price = (entry.get("listing") or {}).get("price") or {}
+                amt = price.get("amount")
+                cur_sym = str(price.get("currency", "")).lower()
+                if isinstance(amt, (int, float)) and amt > 0 and cur_sym in rates:
+                    new_p = float(amt) * rates[cur_sym]
+                    old_p = stored_price[lid]
+                    if abs(new_p - old_p) > 1e-4:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO listing_price_events (listing_id, ts_unix, old_price_div, new_price_div, delta_div) VALUES (?, ?, ?, ?, ?)",
+                            (lid, ts, old_p, new_p, new_p - old_p),
+                        )
+                        conn.execute(
+                            "UPDATE listings SET price_amount = ?, price_currency = ?, price_div = ?, reprice_count = reprice_count + 1, last_verified_ts = ? WHERE listing_id = ?",
+                            (float(amt), cur_sym, new_p, ts, lid),
+                        )
+                        repriced += 1
+                    else:
+                        conn.execute("UPDATE listings SET last_verified_ts = ? WHERE listing_id = ?", (ts, lid))
+                else:
+                    conn.execute("UPDATE listings SET last_verified_ts = ? WHERE listing_id = ?", (ts, lid))
                 still_alive += 1
             else:
                 conn.execute(
@@ -786,7 +937,7 @@ def verify_active_listings(
                 delisted += 1
     classify_exits(conn, league)
     conn.commit()
-    return still_alive, delisted
+    return still_alive, delisted, repriced
 
 
 def classify_exits(conn: sqlite3.Connection, league: str) -> None:
@@ -1001,6 +1152,8 @@ def export_tables(conn: sqlite3.Connection, export_dir: Path) -> None:
         "currency_prices",
         "listings",
         "item_mods",
+        "stat_map",
+        "listing_price_events",
         "base_floor_snapshots",
         "meta_events",
         "mdp_rollouts",
@@ -1038,7 +1191,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="PoE2-CraftBench v2 Instant-Buyout Relational Collector")
     ap.add_argument(
         "--mode",
-        choices=["economy", "rares", "floors", "verify", "meta", "export", "all"],
+        choices=["economy", "stats", "rares", "floors", "verify", "meta", "export", "all"],
         default="economy",
     )
     ap.add_argument("--league", default=DEFAULT_LEAGUE)
@@ -1072,6 +1225,17 @@ def main() -> None:
         nonlocal floor_cursor
         rates = load_latest_currency_rates(conn, args.league)
 
+        if args.mode == "stats" or (
+            args.mode == "all" and conn.execute("SELECT COUNT(*) FROM stat_map").fetchone()[0] == 0
+        ):
+            try:
+                scnt = sync_stat_map(conn)
+                print(f"[stats] synced {scnt} GGG Trade2 stat_hash -> RePoE mappings")
+            except Exception as e:
+                print(f"  [stats] skipped: {e}", file=sys.stderr)
+
+        stat_cache = load_stat_map_cache(conn)
+
         if args.mode in ("meta", "all"):
             m_cnt = sync_meta_events(conn)
             print(f"[meta] synced {m_cnt} meta/creator events")
@@ -1083,10 +1247,12 @@ def main() -> None:
             print(f"[rares] polling {len(selected_slots)} slot(s) category-pooled ({args.status}, 3 bounded price bands)")
             for slot in selected_slots:
                 for band_name, lo, hi in PRICE_BANDS:
+                    # Capture full 50-item page on lower-velocity mid/high bands (zero missed relists!)
+                    band_limit = args.max_items if band_name == "0.2-2d" else min(50, max(args.max_items, 50))
                     try:
                         n = collect_category_band(
                             conn, args.league, slot, "finished_rare", band_name, lo, hi,
-                            80, args.status, args.max_items, rates, salt, args.min_delay, args.poesessid,
+                            80, args.status, band_limit, rates, salt, args.min_delay, args.poesessid, stat_cache,
                         )
                         print(f"  [rare] {slot:<11} | {band_name:<7} | fetched={n:2d}")
                     except Exception as e:
@@ -1094,7 +1260,7 @@ def main() -> None:
                 try:
                     nf = collect_category_band(
                         conn, args.league, slot, "fractured_base", "0.2-150d", 0.2, 150.0,
-                        80, args.status, min(20, args.max_items), rates, salt, args.min_delay, args.poesessid,
+                        80, args.status, min(30, max(args.max_items, 20)), rates, salt, args.min_delay, args.poesessid, stat_cache,
                     )
                     print(f"  [frac] {slot:<11} | 0.2-150d| fetched={nf:2d}")
                 except Exception as e:
@@ -1111,7 +1277,7 @@ def main() -> None:
                         try:
                             res = collect_base_floor(
                                 conn, args.league, slot, base_item, ilvl, seg,
-                                args.status, rates, salt, args.min_delay, args.poesessid,
+                                args.status, rates, salt, args.min_delay, args.poesessid, stat_cache,
                             )
                             if res:
                                 uniq, p25, p50 = res
@@ -1120,10 +1286,10 @@ def main() -> None:
                             print(f"  [floor] {base_item} ({seg}) skipped: {e}", file=sys.stderr)
 
         if args.mode in ("verify", "all"):
-            alive, delisted = verify_active_listings(
-                conn, args.league, args.verify_batch, min_age_sec=900, min_delay=args.min_delay, cookie=args.poesessid
+            alive, delisted, repriced = verify_active_listings(
+                conn, args.league, args.verify_batch, min_age_sec=900, rates=rates, min_delay=args.min_delay, cookie=args.poesessid
             )
-            print(f"[verify] checked={alive + delisted} | still_active={alive} | confirmed_delisted={delisted}")
+            print(f"[verify] checked={alive + delisted} | active={alive} | repriced={repriced} | confirmed_delisted={delisted}")
 
         if args.mode in ("export", "all"):
             st, md = ingest_rollouts(conn, args.rollouts_dir)

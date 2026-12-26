@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS listings (
     price_amount     DOUBLE  NOT NULL,
     price_currency   TEXT    NOT NULL,
     price_div        DOUBLE  NOT NULL,
+    reprice_count    INTEGER NOT NULL DEFAULT 0, -- increments on in-place price edits
     is_outlier       INTEGER NOT NULL DEFAULT 0, -- non-destructive outlier/stale-meme flag
     indexed_ts       BIGINT,                     -- exact listing creation time from GGG API
     first_seen_ts    BIGINT  NOT NULL,
@@ -49,11 +50,30 @@ CREATE TABLE IF NOT EXISTS item_mods (
     mod_idx         INTEGER NOT NULL,
     mod_kind        TEXT    NOT NULL, -- fractured | desecrated | crafted | explicit | implicit | rune
     raw_text        TEXT    NOT NULL,
-    parsed_group    TEXT,
+    parsed_group    TEXT,             -- GGG Trade2 stat hash (e.g. stat.explicit.stat_1509134228)
+    repoe_group     TEXT,             -- mapped RePoE primary_group (bridges Trade2 <-> exile-craft-mdp!)
     side            TEXT,
     tier            INTEGER,
     required_level  INTEGER,
     PRIMARY KEY (listing_id, mod_idx),
+    FOREIGN KEY (listing_id) REFERENCES listings(listing_id)
+);
+
+CREATE TABLE IF NOT EXISTS stat_map (
+    stat_hash    TEXT PRIMARY KEY, -- e.g. explicit.stat_1509134228 or stat.explicit.stat_1509134228
+    stat_text    TEXT NOT NULL,
+    repoe_group  TEXT,
+    side         TEXT,
+    match_method TEXT
+);
+
+CREATE TABLE IF NOT EXISTS listing_price_events (
+    listing_id    TEXT   NOT NULL,
+    ts_unix       BIGINT NOT NULL,
+    old_price_div DOUBLE NOT NULL,
+    new_price_div DOUBLE NOT NULL,
+    delta_div     DOUBLE NOT NULL,
+    PRIMARY KEY (listing_id, ts_unix),
     FOREIGN KEY (listing_id) REFERENCES listings(listing_id)
 );
 
@@ -127,3 +147,4 @@ CREATE INDEX IF NOT EXISTS idx_listings_times ON listings(indexed_ts, first_seen
 CREATE INDEX IF NOT EXISTS idx_currency_ts ON currency_prices(ts_unix, item_key);
 CREATE INDEX IF NOT EXISTS idx_floor_base ON base_floor_snapshots(base_item, segment, ts_unix);
 CREATE INDEX IF NOT EXISTS idx_meta_ts ON meta_events(event_ts, creator);
+CREATE INDEX IF NOT EXISTS idx_reprice_lid ON listing_price_events(listing_id, ts_unix);

@@ -326,13 +326,13 @@ impl RepoeDataset {
             );
         }
 
-        let raw_mods: HashMap<String, RawMod> = serde_json::from_str(
+        let mut raw_mods: HashMap<String, RawMod> = serde_json::from_str(
             &fs::read_to_string(&mods_path)
                 .with_context(|| format!("failed to read {}", mods_path.display()))?,
         )
         .with_context(|| format!("failed to parse {}", mods_path.display()))?;
 
-        let essences: HashMap<String, RawEssence> = if essences_path.exists() {
+        let mut essences: HashMap<String, RawEssence> = if essences_path.exists() {
             serde_json::from_str(
                 &fs::read_to_string(&essences_path)
                     .with_context(|| format!("failed to read {}", essences_path.display()))?,
@@ -341,6 +341,44 @@ impl RepoeDataset {
         } else {
             HashMap::new()
         };
+
+        // When loading a large upstream RePoE dataset that lacks 1.0.0 Essences or Bloodforged pools
+        // (e.g. `data/live/repoe`), automatically merge our curated PoE2 1.0.0 overlays if present!
+        let has_bloodforged = raw_mods
+            .values()
+            .any(|m| m.is_bloodforged || m.domain == "bloodforged");
+        if raw_mods.len() > 500 && (essences.is_empty() || !has_bloodforged) {
+            let overlay_roots = [
+                repoe_dir.to_path_buf(),
+                repoe_dir.join("../overlays"),
+                repoe_dir.join("../../data/overlays"),
+                std::path::PathBuf::from("data/overlays"),
+            ];
+            for root in &overlay_roots {
+                let ov_mods_path = root.join("poe2_1_0_overlay_mods.json");
+                let ov_ess_path = root.join("poe2_1_0_overlay_essences.json");
+                if ov_mods_path.exists() {
+                    if let Ok(txt) = fs::read_to_string(&ov_mods_path)
+                        && let Ok(ov_mods) = serde_json::from_str::<HashMap<String, RawMod>>(&txt)
+                    {
+                        for (k, v) in ov_mods {
+                            raw_mods.entry(k).or_insert(v);
+                        }
+                    }
+                    if essences.is_empty()
+                        && ov_ess_path.exists()
+                        && let Ok(txt) = fs::read_to_string(&ov_ess_path)
+                        && let Ok(ov_ess) =
+                            serde_json::from_str::<HashMap<String, RawEssence>>(&txt)
+                    {
+                        for (k, v) in ov_ess {
+                            essences.entry(k).or_insert(v);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
 
         let weight_overlay = if let Some(path) = weight_overlay_path {
             let text = fs::read_to_string(path)

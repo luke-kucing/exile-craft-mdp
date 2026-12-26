@@ -46,6 +46,7 @@ const POE2_METHODS: { id: string; label: string; group: string }[] = [
   { id: "forgemark", label: "Forgemark (≤64)", group: "1.0.0" },
   { id: "greater_forgemark", label: "Greater Forgemark", group: "1.0.0" },
   { id: "perfect_forgemark", label: "Perfect Forgemark", group: "1.0.0" },
+  { id: "upgrading_forgemark", label: "Sanguar Upgrade (+1T)", group: "1.0.0c" },
   { id: "bloodvial_reforge", label: "Bloodvial Reforge", group: "1.0.0" },
   { id: "resistance_flux", label: "Resistance Flux", group: "1.0.0" },
   { id: "essence", label: "Essences", group: "Essence" },

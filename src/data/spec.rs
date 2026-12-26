@@ -216,6 +216,10 @@ pub enum CraftingMethod {
     GreaterForgemark,
     /// PoE2 1.0.0 Perfect Forgemarks (Sovereign Iron / Undying Hide / Eternal Gold — min mod level 50 when reforged).
     PerfectForgemark,
+    /// PoE2 1.0.0c Upgrading Forgemarks (Sanguar Resin / Sanguar Thread / Sanguar Oil — formerly Crimson
+    /// Copper/Leather/Silver): marks a chosen modifier on an unfractured Rare and upgrades it by +1 tier
+    /// (permanently fracturing it) at Varric's Reforging Bench!
+    UpgradingForgemark,
     /// PoE2 1.0.0 (Conquerors of Wraeclast) Bloodvial Reforging (Komaki / Eldra / Rithva / Sevira):
     /// marks an unwanted SUFFIX with a Bloodmark (max 1; strips Desecrated/Crafted tag); at Varric's Reforging Bench
     /// converts into a permanently Fractured mod from the exclusive Bloodforged suffix pool (min mod level 65).

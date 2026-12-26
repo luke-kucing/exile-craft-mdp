@@ -871,6 +871,14 @@ impl ActionEngine {
                 ));
             }
         }
+        if self.spec.has_method(CraftingMethod::UpgradingForgemark) {
+            let (slabel, skey) = sanguar_for_base(&pool.base.tags);
+            if self.prices.get_or(skey, 0.0) <= 0.0 {
+                warnings.push(format!(
+                    "missing/zero price for '{skey}' ({slabel}) required by UpgradingForgemark"
+                ));
+            }
+        }
         warnings
     }
 
@@ -1883,6 +1891,9 @@ impl ActionEngine {
                 }
             }
 
+            // A2. PoE2 1.0.0c Upgrading Forgemarks (Sanguar Resin / Thread / Oil + Varric's Reforging Bench)
+            self.append_sanguar_upgrade_actions(pool, state, missing_bloodforged_req, &mut actions);
+
             // B. Apply Bloodvial (Strictly SUFFIX-ONLY, max 1 Bloodmark, unfractured Rare only!)
             if self.spec.has_method(CraftingMethod::BloodvialReforge)
                 && !state.has_any_fractured()
@@ -2631,6 +2642,99 @@ impl ActionEngine {
         }
     }
 
+    /// PoE2 1.0.0c Upgrading Forgemarks (Sanguar Resin / Thread / Oil + Varric's Reforging Bench):
+    /// Upgrades a blocked sub-target modifier by +1 tier (permanently fracturing it).
+    #[inline(never)]
+    fn append_sanguar_upgrade_actions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        missing_bloodforged_req: bool,
+        actions: &mut Vec<CraftAction>,
+    ) {
+        if !self.spec.has_method(CraftingMethod::UpgradingForgemark)
+            || state.has_any_fractured()
+            || state.has_unrevealed_marks()
+            || missing_bloodforged_req
+            || state.blocked_target_mask == 0
+        {
+            return;
+        }
+        let (slabel, skey) = sanguar_for_base(&pool.base.tags);
+        let scost = self.prices.get_or(skey, 0.0);
+        if scost <= 0.0 {
+            return;
+        }
+        for (i, t) in pool.goal.targets.iter().enumerate() {
+            if (state.blocked_target_mask & (1 << i)) == 0 || pool.ilvl < t.lowest_satisfying_ilvl {
+                continue;
+            }
+            let mut one_below_w = 0.0f64;
+            let mut all_sub_w = 0.0f64;
+            for fam in &pool.regular_families {
+                if fam.target_index == Some(i) {
+                    for m in &fam.mods {
+                        if m.weight > 0
+                            && !m.is_essence_only
+                            && m.required_level <= pool.ilvl
+                            && m.tier > t.tier_max
+                        {
+                            all_sub_w += m.weight as f64;
+                            if m.tier == t.tier_max + 1 {
+                                one_below_w += m.weight as f64;
+                            }
+                        }
+                    }
+                }
+            }
+            if all_sub_w <= 0.0 || one_below_w <= 0.0 {
+                continue;
+            }
+            let p_hit = (one_below_w / all_sub_w).clamp(0.0, 1.0);
+            let p_miss = (1.0 - p_hit).max(0.0);
+
+            let mut hit_state = state;
+            hit_state.blocked_target_mask &= !(1 << i);
+            hit_state.target_mask |= 1 << i;
+            hit_state.fractured.mark_target(i as u8);
+            if matches!(hit_state.desecrated, DesecratedSlot::BlockedTarget { idx, .. } if idx == i as u8) {
+                hit_state.desecrated = DesecratedSlot::None;
+            }
+            if matches!(hit_state.crafted, CraftedSlot::BlockedTarget { idx, .. } if idx == i as u8) {
+                hit_state.crafted = CraftedSlot::None;
+            }
+            let hit_state = hit_state.canonicalize(
+                pool.goal.prefix_target_mask,
+                pool.goal.suffix_target_mask,
+                self.track_whittling,
+                self.track_homogenising,
+            );
+
+            let mut trans = vec![(hit_state, p_hit)];
+            if p_miss > 1e-12 {
+                let mut miss_state = state;
+                miss_state.fractured.mark_blocked_target(i as u8, t.side);
+                if matches!(miss_state.desecrated, DesecratedSlot::BlockedTarget { idx, .. } if idx == i as u8) {
+                    miss_state.desecrated = DesecratedSlot::None;
+                }
+                let miss_state = miss_state.canonicalize(
+                    pool.goal.prefix_target_mask,
+                    pool.goal.suffix_target_mask,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                trans.push((miss_state, p_miss));
+            }
+
+            actions.push(CraftAction {
+                name: format!("{slabel} + Reforge Upgrade ({})", t.group),
+                cost: scost,
+                kind: TransitionKind::Standard(normalize_transitions(trans)),
+                is_reset: false,
+            });
+        }
+    }
+
     /// Resolve ALL unrevealed Forgemarks + Bloodmark simultaneously at Varric's Reforging Bench,
     /// converting every mark into a permanently Fractured modifier!
     fn build_reforging_bench_transitions(
@@ -3038,6 +3142,19 @@ pub fn ancient_bone_price_key(tags: &[String]) -> &'static str {
         "ancient_rib"
     } else {
         "ancient_bone"
+    }
+}
+
+pub fn sanguar_for_base(tags: &[String]) -> (&'static str, &'static str) {
+    if tags
+        .iter()
+        .any(|t| t == "weapon" || t == "one_hand_weapon" || t == "two_hand_weapon" || t == "quiver")
+    {
+        ("Sanguar Resin", "sanguar_resin")
+    } else if tags.iter().any(|t| t == "ring" || t == "amulet") {
+        ("Sanguar Oil", "sanguar_oil")
+    } else {
+        ("Sanguar Thread", "sanguar_thread")
     }
 }
 

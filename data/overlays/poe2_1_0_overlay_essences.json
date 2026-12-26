@@ -1,0 +1,91 @@
+{
+  "Greater Essence of Abrasion": {
+    "name": "Greater Essence of Abrasion",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "TrapTool": "OverlayEssenceGreaterFlatPhys",
+      "Trap": "OverlayEssenceGreaterFlatPhys",
+      "Bow": "OverlayEssenceGreaterFlatPhys",
+      "default": "OverlayEssenceGreaterFlatPhys"
+    }
+  },
+  "Perfect Essence of Abrasion": {
+    "name": "Perfect Essence of Abrasion",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "TrapTool": "OverlayEssencePerfectFlatPhys",
+      "Trap": "OverlayEssencePerfectFlatPhys",
+      "Bow": "OverlayEssencePerfectFlatPhys",
+      "default": "OverlayEssencePerfectFlatPhys"
+    }
+  },
+  "Greater Essence of Haste": {
+    "name": "Greater Essence of Haste",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "TrapTool": "OverlayEssenceGreaterAttackSpeed",
+      "Trap": "OverlayEssenceGreaterAttackSpeed",
+      "Bow": "OverlayEssenceGreaterAttackSpeed",
+      "Gloves": "OverlayEssenceGreaterAttackSpeed",
+      "default": "OverlayEssenceGreaterAttackSpeed"
+    }
+  },
+  "Perfect Essence of Haste": {
+    "name": "Perfect Essence of Haste",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "TrapTool": "OverlayEssencePerfectAttackSpeed",
+      "Trap": "OverlayEssencePerfectAttackSpeed",
+      "Bow": "OverlayEssencePerfectAttackSpeed",
+      "Gloves": "OverlayEssencePerfectAttackSpeed",
+      "default": "OverlayEssencePerfectAttackSpeed"
+    }
+  },
+  "Perfect Essence of Battle": {
+    "name": "Perfect Essence of Battle",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "TrapTool": "OverlayEssencePerfectBattle",
+      "Trap": "OverlayEssencePerfectBattle",
+      "Bow": "OverlayEssencePerfectBattle",
+      "default": "OverlayEssencePerfectBattle"
+    }
+  },
+  "Perfect Essence of Sorcery": {
+    "name": "Perfect Essence of Sorcery",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Wand": "OverlayEssencePerfectSorcery",
+      "default": "OverlayEssencePerfectSorcery"
+    }
+  },
+  "Perfect Essence of Enhancement": {
+    "name": "Perfect Essence of Enhancement",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Body Armour": "OverlayEssencePerfectEnhancement",
+      "Gloves": "OverlayEssencePerfectEnhancement",
+      "Boots": "OverlayEssencePerfectEnhancement",
+      "Helmet": "OverlayEssencePerfectEnhancement",
+      "default": "OverlayEssencePerfectEnhancement"
+    }
+  },
+  "Celestial Alloy": {
+    "name": "Celestial Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "TrapTool": "OverlayCelestialAlloyCrit",
+      "Trap": "OverlayCelestialAlloyCrit",
+      "Bow": "OverlayCelestialAlloyCrit",
+      "default": "OverlayCelestialAlloyCrit"
+    }
+  }
+}

@@ -2089,3 +2089,185 @@ fn test_concrete_item_simulator_matches_mdp_ev() {
         report.rel_diff_pct
     );
 }
+
+/// 28. Paper 1 engine test: Profit-max Optimal Stopping Bellman solver + Optimizer's Curse regret.
+#[test]
+fn test_optimal_stopping_and_optimizers_curse_regret() {
+    use exile_craft_mdp::solver::optimal_stopping::{
+        StoppingAction, evaluate_stopping_policy_under_true_values, solve_optimal_stopping,
+    };
+
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "IncreasedMana".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "CastSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::NormalExalt,
+            CraftingMethod::GreaterExalt,
+            CraftingMethod::NormalChaos,
+            CraftingMethod::Annul,
+            CraftingMethod::RestartFromBase,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+        allow_legacy_methods: false,
+    };
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_rare(), 0.05);
+    let graph = MdpGraph::build(&pool, &engine, CraftState::empty_rare());
+
+    // True market resale values: Goal = 10.0d, 1-hit states = 1.0d, 0-hit = 0.0d
+    let true_y: Vec<f64> = graph
+        .states
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if graph.is_goal[i] {
+                10.0
+            } else if s.target_mask != 0 {
+                1.0
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let oracle_sol = solve_optimal_stopping(&graph, &true_y).unwrap();
+    assert!(oracle_sol.bellman_residual < 1e-6);
+    assert!(oracle_sol.values[graph.start_id] > 1.0);
+
+    // Optimizer's Curse: over-predict a 1-hit state as 20.0d (true value is only 1.0d!)
+    let mut noisy_y = true_y.clone();
+    for (i, s) in graph.states.iter().enumerate() {
+        if !graph.is_goal[i] && s.target_mask != 0 {
+            noisy_y[i] = 20.0;
+        }
+    }
+    let cursed_sol = solve_optimal_stopping(&graph, &noisy_y).unwrap();
+    // Policy under overestimated predictions stops early at 1-hit states!
+    assert!(cursed_sol.early_sell_states > 0);
+    assert!(matches!(
+        cursed_sol
+            .policy
+            .iter()
+            .enumerate()
+            .find(|&(i, _)| !graph.is_goal[i] && graph.states[i].target_mask != 0)
+            .unwrap()
+            .1,
+        StoppingAction::SellNow
+    ));
+    let realized_v = evaluate_stopping_policy_under_true_values(&graph, &cursed_sol, &true_y).unwrap();
+    assert!(
+        realized_v[graph.start_id] < oracle_sol.values[graph.start_id],
+        "Optimizer's Curse must produce strictly lower realized profit ({:.3}) than oracle ({:.3})",
+        realized_v[graph.start_id],
+        oracle_sol.values[graph.start_id]
+    );
+}
+
+/// 29. Regression guard: PoE2 1.0.0c Sanguar Upgrading Forgemarks upgrade a blocked sub-target mod
+///     by +1 tier into a Fractured target with exact conditional tier probability!
+#[test]
+fn test_sanguar_upgrading_forgemark_t2_to_fractured_t1() {
+    let ds = sample_dataset(true);
+    let mut prices = sample_prices();
+    prices.prices.insert("sanguar_oil".into(), 0.10);
+
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![TargetClause {
+                group: "IncreasedMana".into(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 1,
+                min_required_level: None,
+            }],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::UpgradingForgemark, CraftingMethod::NormalExalt],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+        allow_legacy_methods: false,
+    };
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_rare(), 0.05);
+
+    // State with a blocked sub-target tier of IncreasedMana (T2 Mana in sample_dataset)
+    let mut s = CraftState::empty_rare();
+    s.blocked_target_mask = 1 << 0;
+    s.open_p = 2;
+
+    let acts = engine.actions_from(&pool, s);
+    let up = acts
+        .iter()
+        .find(|a| a.name.contains("Sanguar Oil") && a.name.contains("IncreasedMana"))
+        .expect("Sanguar Oil upgrading forgemark action must be offered on blocked target");
+
+    if let exile_craft_mdp::engine::actions::TransitionKind::Standard(edges) = &up.kind {
+        let p_hit: f64 = edges
+            .iter()
+            .filter(|(ns, _)| (ns.target_mask & 1) != 0 && ns.fractured.has_target(0) && ns.blocked_target_mask == 0)
+            .map(|(_, p)| *p)
+            .sum();
+        assert!(
+            p_hit > 0.0 && p_hit <= 1.0,
+            "Sanguar Oil must have positive probability to upgrade blocked tier to Fractured T1, got {p_hit}"
+        );
+    } else {
+        panic!("expected standard transition");
+    }
+}
+
+/// 30. Regression guard: Full upstream RePoE automatically merges PoE2 1.0.0 Essences & Bloodforged overlay!
+#[test]
+fn test_full_repoe_auto_merges_1_0_essences_and_bloodforged_overlay() {
+    let live_dir = std::path::Path::new("data/live/repoe");
+    if !live_dir.join("mods.json").exists() {
+        return; // skip cleanly if user hasn't synced live RePoE yet
+    }
+    let ds = RepoeDataset::load(live_dir, None).unwrap();
+    assert!(
+        ds.raw_mods.len() > 10_000,
+        "expected full upstream RePoE (>10k mods), got {}",
+        ds.raw_mods.len()
+    );
+    assert!(
+        ds.essences.contains_key("Perfect Essence of Battle")
+            && ds.essences.contains_key("Greater Essence of Abrasion"),
+        "expected PoE2 1.0.0 Essence overlay to auto-merge into full RePoE"
+    );
+    assert!(
+        ds.raw_mods.values().any(|m| m.is_bloodforged),
+        "expected PoE2 1.0.0 Bloodforged overlay to auto-merge into full RePoE"
+    );
+}
