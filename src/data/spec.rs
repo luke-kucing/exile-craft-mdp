@@ -40,6 +40,10 @@ pub struct CraftSpec {
     pub salvage_rules: Vec<SalvageRule>,
     #[serde(default)]
     pub risk: RiskSpec,
+    /// Opt-in escape hatch to allow removed pre-1.0 PoE2 methods (Recombinator / Homogenising)
+    /// for historical comparison benchmarks. Rejected by default in PoE2 1.0.0+.
+    #[serde(default)]
+    pub allow_legacy_methods: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -243,7 +247,30 @@ impl CraftSpec {
             .with_context(|| format!("failed to read craft spec at {}", path.display()))?;
         let spec: CraftSpec = toml::from_str(&text)
             .with_context(|| format!("failed to parse craft spec TOML at {}", path.display()))?;
+        spec.validate()?;
         Ok(spec)
+    }
+
+    /// Reject removed/illegal methods for the configured game mode unless `allow_legacy_methods = true`.
+    pub fn validate(&self) -> Result<()> {
+        if self.game == GameMode::Poe2 && !self.allow_legacy_methods {
+            for &m in &self.enabled_methods {
+                if matches!(
+                    m,
+                    CraftingMethod::Recombinator | CraftingMethod::OmenOfRecombination
+                ) {
+                    anyhow::bail!(
+                        "CraftingMethod::{m:?} was removed from Path of Exile 2 (Patch 0.5.0+ / 1.0.0); remove it from `enabled_methods` or set `allow_legacy_methods = true` for historical benchmarks"
+                    );
+                }
+            }
+            if !self.recombinator_donors.is_empty() {
+                anyhow::bail!(
+                    "`recombinator_donors` is disabled in PoE2 1.0.0+ (Recombinator removed); remove it or set `allow_legacy_methods = true`"
+                );
+            }
+        }
+        Ok(())
     }
 
     pub fn has_method(&self, method: CraftingMethod) -> bool {

@@ -217,9 +217,8 @@ export interface SolveResponse {
 
 export interface ConcreteMod {
   mod_id: string;
-  name: string;
   side: AffixSide;
-  group: string;
+  primary_group: string;
   groups: string[];
   tier: number;
   required_level: number;
@@ -236,7 +235,7 @@ export interface ConcreteItem {
   corrupted: boolean;
   mirrored: boolean;
   mods: ConcreteMod[];
-  unrecognized_lines: string[];
+  unrecognized_lines?: string[];
 }
 
 export interface NextActionAdvice {

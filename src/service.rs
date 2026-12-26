@@ -449,6 +449,13 @@ impl CraftService {
     fn repoe_dirs(&self) -> Vec<PathBuf> {
         let data_dir = self.root_dir.join("data");
         let mut dirs = Vec::new();
+        let live_repoe = data_dir.join("live/repoe");
+        if live_repoe.is_dir()
+            && live_repoe.join("base_items.json").exists()
+            && live_repoe.join("mods.json").exists()
+        {
+            dirs.push(live_repoe);
+        }
         if let Ok(entries) = fs::read_dir(&data_dir) {
             for e in entries.flatten() {
                 let p = e.path();
@@ -678,6 +685,7 @@ impl CraftService {
 
     pub fn solve(&self, req: &SolveRequest) -> Result<SolveResponse> {
         let t0 = Instant::now();
+        req.spec.validate()?;
         let mut spec = req.spec.clone();
         if let Some(cap) = req.max_states_override {
             spec.risk.max_states = Some(cap);

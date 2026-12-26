@@ -16,9 +16,12 @@ pub const MAX_RELEVANT_TAGS: usize = 8;
 pub struct FracturedState {
     /// Bitmask of permanently fractured target clauses (`bit i` = target `i` is fractured).
     pub target_mask: u8,
-    /// Count of permanently fractured non-target (junk) prefixes (`0..=3`).
+    /// Bitmask of permanently fractured *sub-target* (wrong-tier) target families (`bit i` = target `i`
+    /// is permanently blocked by a fractured lower tier; also counted inside `junk_p` / `junk_s`).
+    pub blocked_target_mask: u8,
+    /// Count of permanently fractured non-target (junk) prefixes (`0..=3`, includes fractured blocked prefix targets).
     pub junk_p: u8,
-    /// Count of permanently fractured non-target (junk) suffixes (`0..=3`).
+    /// Count of permanently fractured non-target (junk) suffixes (`0..=3`, includes fractured blocked suffix targets).
     pub junk_s: u8,
 }
 
@@ -30,7 +33,10 @@ impl FracturedState {
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.target_mask == 0 && self.junk_p == 0 && self.junk_s == 0
+        self.target_mask == 0
+            && self.blocked_target_mask == 0
+            && self.junk_p == 0
+            && self.junk_s == 0
     }
 
     #[inline]
@@ -39,8 +45,24 @@ impl FracturedState {
     }
 
     #[inline]
+    pub fn has_blocked_target(&self, idx: u8) -> bool {
+        (self.blocked_target_mask & (1 << idx)) != 0
+    }
+
+    #[inline]
     pub fn mark_target(&mut self, idx: u8) {
         self.target_mask |= 1 << idx;
+    }
+
+    #[inline]
+    pub fn mark_blocked_target(&mut self, idx: u8, side: AffixSide) {
+        if !self.has_blocked_target(idx) {
+            self.blocked_target_mask |= 1 << idx;
+            match side {
+                AffixSide::Prefix => self.junk_p = self.junk_p.saturating_add(1),
+                AffixSide::Suffix => self.junk_s = self.junk_s.saturating_add(1),
+            }
+        }
     }
 
     #[inline]
@@ -56,6 +78,7 @@ impl FracturedState {
 pub enum DesecratedSlot {
     None,
     Target(u8),
+    BlockedTarget { idx: u8, is_low_ilvl: bool },
     JunkPrefix { is_low_ilvl: bool },
     JunkSuffix { is_low_ilvl: bool },
 }
@@ -67,6 +90,7 @@ pub enum DesecratedSlot {
 pub enum CraftedSlot {
     None,
     Target(u8),
+    BlockedTarget { idx: u8, is_low_ilvl: bool },
     JunkPrefix { is_low_ilvl: bool },
     JunkSuffix { is_low_ilvl: bool },
 }
@@ -85,6 +109,9 @@ pub struct CraftState {
     pub rarity: ItemRarity,
     /// Bitmask of satisfied target clauses (bit `i` = target clause `i` present).
     pub target_mask: u8,
+    /// Bitmask of target mod-groups currently occupied by a *wrong (sub-target) tier*
+    /// (e.g. T5 Life when hunting T1 Life) — blocks rolling target `i` until removed!
+    pub blocked_target_mask: u8,
     /// Open prefix slots remaining (relative to 3-slot Rare capacity: `0..=3`).
     pub open_p: u8,
     /// Open suffix slots remaining (relative to 3-slot Rare capacity: `0..=3`).
@@ -123,6 +150,7 @@ impl CraftState {
         Self {
             rarity: ItemRarity::Normal,
             target_mask: 0,
+            blocked_target_mask: 0,
             open_p: 3,
             open_s: 3,
             fractured: FracturedState::none(),
@@ -143,6 +171,7 @@ impl CraftState {
         Self {
             rarity: ItemRarity::Rare,
             target_mask: 0,
+            blocked_target_mask: 0,
             open_p: 3,
             open_s: 3,
             fractured: FracturedState::none(),
@@ -274,6 +303,26 @@ impl CraftState {
     ) -> Self {
         let jp = self.junk_p_total(prefix_target_mask);
         let js = self.junk_s_total(suffix_target_mask);
+        // Blocked targets cannot overlap satisfied targets and must fit within junk counts.
+        self.blocked_target_mask &= !self.target_mask;
+        self.fractured.blocked_target_mask &= self.blocked_target_mask;
+        if jp == 0 {
+            self.blocked_target_mask &= !prefix_target_mask;
+        }
+        if js == 0 {
+            self.blocked_target_mask &= !suffix_target_mask;
+        }
+        // Keep Desecrated/Crafted BlockedTarget consistent with blocked_target_mask.
+        if let DesecratedSlot::BlockedTarget { idx, .. } = self.desecrated
+            && (self.blocked_target_mask & (1 << idx)) == 0
+        {
+            self.desecrated = DesecratedSlot::None;
+        }
+        if let CraftedSlot::BlockedTarget { idx, .. } = self.crafted
+            && (self.blocked_target_mask & (1 << idx)) == 0
+        {
+            self.crafted = CraftedSlot::None;
+        }
         self.forgemark_p = self.forgemark_p.min(jp);
         self.forgemark_s = self.forgemark_s.min(js.saturating_sub(u8::from(self.has_bloodmark)));
         if self.forgemark_p == 0 && self.forgemark_s == 0 {
@@ -317,6 +366,20 @@ impl CraftState {
         };
 
         let mut extras = Vec::new();
+        if self.blocked_target_mask != 0 {
+            let mut bnames = Vec::new();
+            for (i, t) in targets.iter().enumerate() {
+                if (self.blocked_target_mask & (1 << i)) != 0 {
+                    let f = if self.fractured.has_blocked_target(i as u8) {
+                        "[F]"
+                    } else {
+                        ""
+                    };
+                    bnames.push(format!("{}{}", t.group, f));
+                }
+            }
+            extras.push(format!("Blocked({})", bnames.join("+")));
+        }
         if self.fractured.junk_p > 0 {
             extras.push(format!("frac:junkP({})", self.fractured.junk_p));
         }
@@ -351,12 +414,14 @@ impl CraftState {
         }
         match self.desecrated {
             DesecratedSlot::Target(i) => extras.push(format!("Desec:T{i}")),
+            DesecratedSlot::BlockedTarget { idx, .. } => extras.push(format!("Desec:BlkT{idx}")),
             DesecratedSlot::JunkPrefix { .. } => extras.push("Desec:junkP".to_string()),
             DesecratedSlot::JunkSuffix { .. } => extras.push("Desec:junkS".to_string()),
             DesecratedSlot::None => {}
         }
         match self.crafted {
             CraftedSlot::Target(i) => extras.push(format!("Craft:T{i}")),
+            CraftedSlot::BlockedTarget { idx, .. } => extras.push(format!("Craft:BlkT{idx}")),
             CraftedSlot::JunkPrefix { .. } => extras.push("Craft:junkP".to_string()),
             CraftedSlot::JunkSuffix { .. } => extras.push("Craft:junkS".to_string()),
             CraftedSlot::None => {}

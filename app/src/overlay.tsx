@@ -208,12 +208,12 @@ function OverlayHud() {
                         ? "var(--fractured)"
                         : m.desecrated
                           ? "var(--desecrated)"
-                          : m.group.startsWith("Bloodforged")
+                          : m.primary_group.startsWith("Bloodforged")
                             ? "var(--bloodforged)"
                             : "var(--text)",
                     }}
                   >
-                    [{m.side === "prefix" ? "P" : "S"}] {m.group}
+                    [{m.side === "prefix" ? "P" : "S"}] {m.primary_group}
                   </span>
                   <span className="num" style={{ color: "var(--muted)" }}>
                     T{m.tier}

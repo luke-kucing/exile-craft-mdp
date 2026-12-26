@@ -23,6 +23,12 @@ pub const BLOODVIAL_ILVL_FLOOR: u32 = 65;
 pub enum RollOutcome {
     /// Hit target clause `i` (satisfying its tier/ilvl requirement).
     Target(u8),
+    /// Hit a wrong (sub-target) tier of target `idx`'s mod family — blocks rolling target `idx` until removed!
+    BlockedTarget {
+        idx: u8,
+        is_low_ilvl: bool,
+        tag_mask: u8,
+    },
     /// Hit a junk mod on `side` with `is_low_ilvl` (below Whittling threshold) and relevant `tag_mask`.
     Junk {
         side: AffixSide,
@@ -242,6 +248,9 @@ impl ModPool {
         if state.fractured.junk_s + req_s + self.goal.min_open_suffixes > 3 {
             return true;
         }
+        if (state.fractured.blocked_target_mask & self.goal.required_mask) != 0 {
+            return true;
+        }
         if state.has_any_fractured()
             && (state.target_mask & self.bloodforged_only_required_mask)
                 != self.bloodforged_only_required_mask
@@ -379,13 +388,12 @@ impl ModPool {
         let mut weights: HashMap<RollOutcome, f64> = HashMap::new();
         let mut total = 0.0;
 
+        let occupied_targets = state.target_mask | state.blocked_target_mask;
         for fam in &self.bloodforged_families {
             if fam.side != AffixSide::Suffix {
                 continue;
             }
-            if let Some(t_idx) = fam.target_index
-                && (state.target_mask & (1 << t_idx)) != 0
-            {
+            if (occupied_targets & fam.conflict_target_mask) != 0 {
                 continue;
             }
             let eligible = self.eligible_family_mods(fam, BLOODVIAL_ILVL_FLOOR);
@@ -394,20 +402,27 @@ impl ModPool {
                 if w <= 0.0 {
                     continue;
                 }
-                let outcome = if let Some(t_idx) = fam.target_index
-                    && mod_matches_clause(m, &self.goal.targets[t_idx].clause)
-                {
-                    RollOutcome::Target(t_idx as u8)
+                let is_low = track_whittling && m.required_level < self.goal.whittle_threshold_ilvl;
+                let tmask = if track_homogenising {
+                    self.tag_bitmask(&m.tags)
+                } else {
+                    0
+                };
+                let outcome = if let Some(t_idx) = fam.target_index {
+                    if mod_matches_clause(m, &self.goal.targets[t_idx].clause) {
+                        RollOutcome::Target(t_idx as u8)
+                    } else {
+                        RollOutcome::BlockedTarget {
+                            idx: t_idx as u8,
+                            is_low_ilvl: is_low,
+                            tag_mask: tmask,
+                        }
+                    }
                 } else {
                     RollOutcome::Junk {
                         side: AffixSide::Suffix,
-                        is_low_ilvl: track_whittling
-                            && m.required_level < self.goal.whittle_threshold_ilvl,
-                        tag_mask: if track_homogenising {
-                            self.tag_bitmask(&m.tags)
-                        } else {
-                            0
-                        },
+                        is_low_ilvl: is_low,
+                        tag_mask: tmask,
                     }
                 };
                 *weights.entry(outcome).or_insert(0.0) += w;
@@ -445,9 +460,15 @@ impl ModPool {
         }
 
         // Discount generic junk weight proportionally to how many non-target junk families are already occupied
-        // on each side (mod-group blocking approximation for abstract states).
-        let jp = state.junk_p_total(self.goal.prefix_target_mask) as f64;
-        let js = state.junk_s_total(self.goal.suffix_target_mask) as f64;
+        // on each side (excluding blocked-target mods, which occupy target families rather than generic junk!).
+        let blocked_p = (state.blocked_target_mask & self.goal.prefix_target_mask).count_ones() as u8;
+        let blocked_s = (state.blocked_target_mask & self.goal.suffix_target_mask).count_ones() as u8;
+        let jp = state
+            .junk_p_total(self.goal.prefix_target_mask)
+            .saturating_sub(blocked_p) as f64;
+        let js = state
+            .junk_s_total(self.goal.suffix_target_mask)
+            .saturating_sub(blocked_s) as f64;
         let junk_scale_p = if self.junk_family_count_p > 0 {
             ((self.junk_family_count_p as f64 - jp).max(0.0)) / (self.junk_family_count_p as f64)
         } else {
@@ -461,6 +482,7 @@ impl ModPool {
 
         let mut bucket_weights: HashMap<RollOutcome, f64> = HashMap::new();
         let mut total_weight = 0.0f64;
+        let occupied_targets = state.target_mask | state.blocked_target_mask;
 
         for fam in &self.regular_families {
             if fam.side == AffixSide::Prefix && !can_p {
@@ -469,8 +491,8 @@ impl ModPool {
             if fam.side == AffixSide::Suffix && !can_s {
                 continue;
             }
-            // Exclude mod families that share any group with an already-present target (same-side or cross-side)!
-            if (state.target_mask & fam.conflict_target_mask) != 0 {
+            // Exclude mod families that share any group with an already-present target OR wrong-tier blocked target!
+            if (occupied_targets & fam.conflict_target_mask) != 0 {
                 continue;
             }
 
@@ -497,16 +519,23 @@ impl ModPool {
                     continue;
                 }
 
-                let outcome = if let Some(t_idx) = fam.target_index
-                    && mod_matches_clause(m, &self.goal.targets[t_idx].clause)
-                {
-                    RollOutcome::Target(t_idx as u8)
+                let is_low = track_whittling && m.required_level < self.goal.whittle_threshold_ilvl;
+                let tmask = if track_homogenising { m_tags } else { 0 };
+                let outcome = if let Some(t_idx) = fam.target_index {
+                    if mod_matches_clause(m, &self.goal.targets[t_idx].clause) {
+                        RollOutcome::Target(t_idx as u8)
+                    } else {
+                        RollOutcome::BlockedTarget {
+                            idx: t_idx as u8,
+                            is_low_ilvl: is_low,
+                            tag_mask: tmask,
+                        }
+                    }
                 } else {
                     RollOutcome::Junk {
                         side: fam.side,
-                        is_low_ilvl: track_whittling
-                            && m.required_level < self.goal.whittle_threshold_ilvl,
-                        tag_mask: if track_homogenising { m_tags } else { 0 },
+                        is_low_ilvl: is_low,
+                        tag_mask: tmask,
                     }
                 };
 
@@ -584,9 +613,10 @@ impl ModPool {
         }
 
         let mut fam_slots: Vec<FamSlot> = Vec::new();
+        let occupied_targets = state.target_mask | state.blocked_target_mask;
         for fam in source_fams {
             // Block same-side AND cross-side mutually exclusive mod groups already present on the item!
-            if (state.target_mask & fam.conflict_target_mask) != 0 {
+            if (occupied_targets & fam.conflict_target_mask) != 0 {
                 continue;
             }
             let eligible = self.eligible_family_mods(fam, orb_floor);
@@ -624,8 +654,8 @@ impl ModPool {
                     } else {
                         None
                     },
-                    miss_outcome: RollOutcome::Junk {
-                        side,
+                    miss_outcome: RollOutcome::BlockedTarget {
+                        idx: t_idx as u8,
                         is_low_ilvl: low_miss,
                         tag_mask: tmask,
                     },
@@ -960,37 +990,66 @@ impl ModPool {
                     s.crafted = CraftedSlot::Target(idx as u8);
                 }
             } else {
-                // Non-target initial mod (treat as junk on its resolved side).
-                let side = im.side.unwrap_or_else(|| {
-                    self.regular_families
-                        .iter()
-                        .find(|f| f.group == im.group)
-                        .map(|f| f.side)
-                        .unwrap_or(AffixSide::Prefix)
+                // Check if initial mod is a sub-target tier of a required target group (blocks that target!).
+                let blocked_target = self.goal.targets.iter().position(|t| {
+                    t.group == im.group && im.side.is_none_or(|sd| sd == t.side)
                 });
-                match side {
-                    AffixSide::Prefix => {
-                        s.open_p = s.open_p.saturating_sub(1);
-                        if im.fractured {
-                            s.fractured.junk_p = s.fractured.junk_p.saturating_add(1);
-                        }
-                        if im.desecrated {
-                            s.desecrated = DesecratedSlot::JunkPrefix { is_low_ilvl: false };
-                        }
-                        if im.crafted {
-                            s.crafted = CraftedSlot::JunkPrefix { is_low_ilvl: false };
-                        }
+                let side = blocked_target
+                    .map(|idx| self.goal.targets[idx].side)
+                    .or(im.side)
+                    .unwrap_or_else(|| {
+                        self.regular_families
+                            .iter()
+                            .find(|f| f.group == im.group)
+                            .map(|f| f.side)
+                            .unwrap_or(AffixSide::Prefix)
+                    });
+                if let Some(b_idx) = blocked_target {
+                    s.blocked_target_mask |= 1 << b_idx;
+                    match side {
+                        AffixSide::Prefix => s.open_p = s.open_p.saturating_sub(1),
+                        AffixSide::Suffix => s.open_s = s.open_s.saturating_sub(1),
                     }
-                    AffixSide::Suffix => {
-                        s.open_s = s.open_s.saturating_sub(1);
-                        if im.fractured {
-                            s.fractured.junk_s = s.fractured.junk_s.saturating_add(1);
+                    if im.fractured {
+                        s.fractured.mark_blocked_target(b_idx as u8, side);
+                    }
+                    if im.desecrated {
+                        s.desecrated = DesecratedSlot::BlockedTarget {
+                            idx: b_idx as u8,
+                            is_low_ilvl: false,
+                        };
+                    }
+                    if im.crafted {
+                        s.crafted = CraftedSlot::BlockedTarget {
+                            idx: b_idx as u8,
+                            is_low_ilvl: false,
+                        };
+                    }
+                } else {
+                    match side {
+                        AffixSide::Prefix => {
+                            s.open_p = s.open_p.saturating_sub(1);
+                            if im.fractured {
+                                s.fractured.junk_p = s.fractured.junk_p.saturating_add(1);
+                            }
+                            if im.desecrated {
+                                s.desecrated = DesecratedSlot::JunkPrefix { is_low_ilvl: false };
+                            }
+                            if im.crafted {
+                                s.crafted = CraftedSlot::JunkPrefix { is_low_ilvl: false };
+                            }
                         }
-                        if im.desecrated {
-                            s.desecrated = DesecratedSlot::JunkSuffix { is_low_ilvl: false };
-                        }
-                        if im.crafted {
-                            s.crafted = CraftedSlot::JunkSuffix { is_low_ilvl: false };
+                        AffixSide::Suffix => {
+                            s.open_s = s.open_s.saturating_sub(1);
+                            if im.fractured {
+                                s.fractured.junk_s = s.fractured.junk_s.saturating_add(1);
+                            }
+                            if im.desecrated {
+                                s.desecrated = DesecratedSlot::JunkSuffix { is_low_ilvl: false };
+                            }
+                            if im.crafted {
+                                s.crafted = CraftedSlot::JunkSuffix { is_low_ilvl: false };
+                            }
                         }
                     }
                 }
@@ -1164,12 +1223,17 @@ fn dedup_outcomes(opts: &mut Vec<RollOutcome>) {
     // Canonical order so identical choice sets merge cleanly in the HashMap.
     unique.sort_by_key(|o| match *o {
         RollOutcome::Target(i) => (0u8, i, 0u8, 0u8),
+        RollOutcome::BlockedTarget {
+            idx,
+            is_low_ilvl,
+            tag_mask,
+        } => (1u8, idx, u8::from(is_low_ilvl), tag_mask),
         RollOutcome::Junk {
             side,
             is_low_ilvl,
             tag_mask,
         } => (
-            1u8,
+            2u8,
             match side {
                 AffixSide::Prefix => 0,
                 AffixSide::Suffix => 1,

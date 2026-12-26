@@ -577,6 +577,13 @@ pub fn normalize_prices_to_divines(raw: &HashMap<String, f64>, game: GameMode) -
         ("Vermilion Gold", "vermilion_gold"),
         ("Refined Gold", "refined_gold"),
         ("Eternal Gold", "eternal_gold"),
+        // PoE2 1.0.0c Upgrading Forgemarks (renamed from Crimson Copper / Leather / Silver)
+        ("Sanguar Resin", "sanguar_resin"),
+        ("Crimson Copper", "sanguar_resin"),
+        ("Sanguar Thread", "sanguar_thread"),
+        ("Crimson Leather", "sanguar_thread"),
+        ("Sanguar Oil", "sanguar_oil"),
+        ("Crimson Silver", "sanguar_oil"),
         // PoE2 1.0.0 Resistance Fluxes
         ("Blazing Flux", "blazing_flux"),
         ("Chilling Flux", "chilling_flux"),

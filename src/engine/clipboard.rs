@@ -510,23 +510,51 @@ pub fn abstract_concrete_item(
                 s.desecrated = DesecratedSlot::Target(t_idx as u8);
             }
         } else {
-            if cm.fractured {
-                match cm.side {
-                    AffixSide::Prefix => s.fractured.junk_p = s.fractured.junk_p.saturating_add(1),
-                    AffixSide::Suffix => s.fractured.junk_s = s.fractured.junk_s.saturating_add(1),
+            // Check if this mod is a wrong (sub-target) tier of a target mod family -> blocks that target!
+            let blocked_target = pool.goal.targets.iter().position(|t| {
+                (t.group == cm.primary_group || cm.groups.iter().any(|g| g == &t.group))
+                    && t.side == cm.side
+            });
+            if let Some(b_idx) = blocked_target {
+                s.blocked_target_mask |= 1 << b_idx;
+                if cm.fractured {
+                    s.fractured.mark_blocked_target(b_idx as u8, cm.side);
                 }
-            }
-            if cm.crafted && s.crafted == CraftedSlot::None {
-                s.crafted = match cm.side {
-                    AffixSide::Prefix => CraftedSlot::JunkPrefix { is_low_ilvl },
-                    AffixSide::Suffix => CraftedSlot::JunkSuffix { is_low_ilvl },
-                };
-            }
-            if cm.desecrated && s.desecrated == DesecratedSlot::None {
-                s.desecrated = match cm.side {
-                    AffixSide::Prefix => DesecratedSlot::JunkPrefix { is_low_ilvl },
-                    AffixSide::Suffix => DesecratedSlot::JunkSuffix { is_low_ilvl },
-                };
+                if cm.crafted && s.crafted == CraftedSlot::None {
+                    s.crafted = CraftedSlot::BlockedTarget {
+                        idx: b_idx as u8,
+                        is_low_ilvl,
+                    };
+                }
+                if cm.desecrated && s.desecrated == DesecratedSlot::None {
+                    s.desecrated = DesecratedSlot::BlockedTarget {
+                        idx: b_idx as u8,
+                        is_low_ilvl,
+                    };
+                }
+            } else {
+                if cm.fractured {
+                    match cm.side {
+                        AffixSide::Prefix => {
+                            s.fractured.junk_p = s.fractured.junk_p.saturating_add(1)
+                        }
+                        AffixSide::Suffix => {
+                            s.fractured.junk_s = s.fractured.junk_s.saturating_add(1)
+                        }
+                    }
+                }
+                if cm.crafted && s.crafted == CraftedSlot::None {
+                    s.crafted = match cm.side {
+                        AffixSide::Prefix => CraftedSlot::JunkPrefix { is_low_ilvl },
+                        AffixSide::Suffix => CraftedSlot::JunkSuffix { is_low_ilvl },
+                    };
+                }
+                if cm.desecrated && s.desecrated == DesecratedSlot::None {
+                    s.desecrated = match cm.side {
+                        AffixSide::Prefix => DesecratedSlot::JunkPrefix { is_low_ilvl },
+                        AffixSide::Suffix => DesecratedSlot::JunkSuffix { is_low_ilvl },
+                    };
+                }
             }
             if is_low_ilvl {
                 match cm.side {

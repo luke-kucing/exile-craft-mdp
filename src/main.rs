@@ -27,6 +27,7 @@ use exile_craft_mdp::solver::policy_iteration::solve_policy_iteration;
 use exile_craft_mdp::solver::profiler::{profile_budget_policy, profile_stationary_policy};
 use exile_craft_mdp::solver::risk::{solve_budget_survival, solve_risk_averse};
 use exile_craft_mdp::solver::sensitivity::run_weight_sensitivity;
+use exile_craft_mdp::solver::validator::validate_policy_concrete;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -103,6 +104,16 @@ enum Commands {
     InspectPool {
         /// Path to craft specification TOML file
         spec: PathBuf,
+    },
+
+    /// Validate the solved abstract MDP against an independent concrete-item Monte Carlo simulator
+    Validate {
+        /// Path to craft specification TOML file
+        spec: PathBuf,
+
+        /// Number of real-item Monte Carlo trajectories to simulate
+        #[arg(long, default_value_t = 2000)]
+        rollouts: usize,
     },
 
     /// Sync live RePoE JSON (base_items, mods, essences) and poe.ninja / poe2scout exchange prices
@@ -269,6 +280,14 @@ fn main() -> Result<()> {
         Commands::InspectPool { spec: spec_path } => {
             let spec = CraftSpec::load(&spec_path)?;
             cmd_inspect_pool(&dataset, &spec, cli.json)
+        }
+        Commands::Validate {
+            spec: spec_path,
+            rollouts,
+        } => {
+            let spec = CraftSpec::load(&spec_path)?;
+            let prices = load_prices(spec.game)?;
+            cmd_validate(&dataset, &spec, &prices, rollouts, cli.json)
         }
         Commands::SyncData { .. } => unreachable!("handled before RepoeDataset::load"),
     }
@@ -1150,6 +1169,74 @@ fn cmd_next(
         );
     }
 
+    Ok(())
+}
+
+fn cmd_validate(
+    dataset: &RepoeDataset,
+    spec: &CraftSpec,
+    prices: &PriceTable,
+    rollouts: usize,
+    as_json: bool,
+) -> Result<()> {
+    let pool = ModPool::build(dataset, spec)?;
+    let track_w = spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
+    let track_h = spec.game == GameMode::Poe2
+        && (spec.has_method(CraftingMethod::HomogenisingExalt)
+            || spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+    let bases: Vec<BuyInBase> = if spec.buy_in_bases.is_empty() {
+        vec![BuyInBase {
+            name: format!("Clean {}", pool.base.name),
+            cost: 0.05,
+            rarity: None,
+            initial_mods: Vec::new(),
+        }]
+    } else {
+        spec.buy_in_bases.clone()
+    };
+
+    let mut best = None;
+    let mut best_total = f64::INFINITY;
+    for b in bases {
+        let start = pool.state_from_buy_in_base(&b, spec, track_w, track_h)?;
+        let eng = ActionEngine::new(dataset, &pool, spec, prices.clone(), start, b.cost);
+        let g = MdpGraph::build(&pool, &eng, start);
+        let s = solve_policy_iteration(&g)?;
+        let tot = b.cost + s.start_cost(&g);
+        if tot < best_total {
+            best_total = tot;
+            best = Some((b, eng, g, s));
+        }
+    }
+    let (best_base, eng, graph, sol) = best.unwrap();
+    let report = validate_policy_concrete(dataset, &pool, spec, &eng, &graph, &sol, &best_base, rollouts, 1337);
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    let unit = &prices.unit;
+    println!("=== Concrete-Item Simulator Validation ({} rollouts) ===", report.rollouts);
+    println!("Base: {} (ilvl {}) | Entry: '{}'", pool.base.name, pool.ilvl, best_base.name);
+    println!("Completed: {}/{} | Bellman residual: {:.2e}", report.completed, report.rollouts, sol.bellman_residual);
+    println!(
+        "MDP Craft EV (V*):     {:.2}{unit} ({})",
+        report.mdp_expected_cost,
+        prices.format_multi_currency(report.mdp_expected_cost)
+    );
+    println!(
+        "Concrete-Item Mean:    {:.2}{unit} ± {:.2}{unit} (95% CI) | p50={:.2}{unit}, p90={:.2}{unit}",
+        report.concrete_mean_cost,
+        1.96 * report.concrete_std_err,
+        report.concrete_p50,
+        report.concrete_p90
+    );
+    println!(
+        "Abstraction Delta:     {:+.2}{unit} ({:+.2}%) | Fallbacks: {}",
+        report.abs_diff, report.rel_diff_pct, report.unsupported_action_fallbacks
+    );
     Ok(())
 }
 

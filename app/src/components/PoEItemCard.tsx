@@ -39,7 +39,7 @@ export function PoEItemCard({ item, abstractLabel }: Props) {
           </div>
         )}
         {item.mods.map((m, idx) => {
-          const isBloodforged = m.group.startsWith("Bloodforged");
+          const isBloodforged = m.primary_group.startsWith("Bloodforged");
           const cls = isBloodforged
             ? "bloodforged"
             : m.fractured
@@ -53,9 +53,9 @@ export function PoEItemCard({ item, abstractLabel }: Props) {
             <div key={`${m.mod_id}-${idx}`} className={`poe-mod-row ${cls}`}>
               <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                 <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-                  {m.group}
+                  {m.primary_group}
                   <span style={{ color: "var(--muted)", fontWeight: 400, marginLeft: 6 }}>
-                    ({m.name})
+                    ({m.mod_id})
                   </span>
                 </div>
                 <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
@@ -75,7 +75,7 @@ export function PoEItemCard({ item, abstractLabel }: Props) {
           );
         })}
 
-        {item.unrecognized_lines.length > 0 && (
+        {item.unrecognized_lines && item.unrecognized_lines.length > 0 && (
           <div className="warn-box" style={{ marginTop: 4, marginBottom: 0 }}>
             <strong>Unrecognized lines ({item.unrecognized_lines.length}):</strong>
             <div style={{ marginTop: 3, fontSize: 11.5 }}>

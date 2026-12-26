@@ -1,6 +1,9 @@
+# Historical pre-0.5 PoE2 comparison spec (explicitly opts into legacy recombinator/homogenising methods).
+# For PoE2 1.0.0, use `examples/poe2_siphoning_wand_1_0.toml`.
 game = "poe2"
 base_item = "Siphoning Wand"
 ilvl = 82
+allow_legacy_methods = true
 
 enabled_methods = [
   "transmute_augment",

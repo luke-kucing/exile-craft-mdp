@@ -16,6 +16,8 @@ pub struct PolicySolution {
     pub iterations: usize,
     /// Number of states that can reach a goal.
     pub solvable_states: usize,
+    /// Verified post-solve Bellman optimality residual `max_s |V[s] - min_a Q(s, a)|`.
+    pub bellman_residual: f64,
 }
 
 impl PolicySolution {
@@ -289,9 +291,11 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
         }
     }
 
-    // Step 2: Howard's Policy Iteration
+    // Step 2: Howard's Policy Iteration (with exact ChoiceReveal fixed-point + Bellman residual check)
     let max_iters = 200;
     let mut iterations = 0;
+    let mut converged = false;
+    let mut last_residual = f64::INFINITY;
 
     for iter in 1..=max_iters {
         iterations = iter;
@@ -299,8 +303,11 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
         // 2a. Policy Evaluation: solve (I - P_pi) V = c_pi via induced-policy Tarjan SCCs.
         evaluate_policy_scc(graph, &policy, &reachable, &mut values)?;
 
-        // 2b. Policy Improvement
+        // 2b. Policy Improvement + Bellman Residual Check
+        // Checking `|values[s] - best_q|` guarantees we NEVER stop early when an internal
+        // `ChoiceReveal` / `ChoiceRevealWithReroll` choice changed even though `policy[s]` kept the same index!
         let mut improved = false;
+        let mut max_rel_residual = 0.0f64;
         for s in 0..n {
             if graph.is_goal[s] || !reachable[s] {
                 continue;
@@ -322,21 +329,65 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
                 policy[s] = Some(best_ai);
                 improved = true;
             }
+            let scale = 1.0 + values[s].abs().max(best_q.abs());
+            let rel_err = (values[s] - best_q).abs() / scale;
+            if rel_err > max_rel_residual {
+                max_rel_residual = rel_err;
+            }
         }
+        last_residual = max_rel_residual;
 
-        if !improved {
+        if !improved && max_rel_residual <= 1e-7 {
+            converged = true;
             break;
         }
     }
 
-    // Final clean evaluation for machine-precision V*
+    if !converged {
+        return Err(anyhow!(
+            "policy iteration did not converge within {max_iters} iterations (max relative Bellman residual = {last_residual:.3e})"
+        ));
+    }
+
+    // Final clean evaluation + mandatory post-solve Bellman optimality verification!
     evaluate_policy_scc(graph, &policy, &reachable, &mut values)?;
+
+    let mut max_abs_residual = 0.0f64;
+    let mut max_rel_residual = 0.0f64;
+    let mut worst_state = 0usize;
+    for s in 0..n {
+        if graph.is_goal[s] || !reachable[s] {
+            continue;
+        }
+        let mut best_q = f64::INFINITY;
+        for act in &graph.actions[s] {
+            let q = evaluate_q(act, &values);
+            if q < best_q {
+                best_q = q;
+            }
+        }
+        let abs_err = (values[s] - best_q).abs();
+        let rel_err = abs_err / (1.0 + values[s].abs().max(best_q.abs()));
+        if abs_err > max_abs_residual {
+            max_abs_residual = abs_err;
+        }
+        if rel_err > max_rel_residual {
+            max_rel_residual = rel_err;
+            worst_state = s;
+        }
+    }
+    if !max_rel_residual.is_finite() || max_rel_residual > 1e-5 {
+        return Err(anyhow!(
+            "Bellman optimality verification failed at state {worst_state}: rel_residual={max_rel_residual:.3e}, abs_residual={max_abs_residual:.3e}"
+        ));
+    }
 
     Ok(PolicySolution {
         values,
         policy,
         iterations,
         solvable_states,
+        bellman_residual: max_abs_residual,
     })
 }
 
@@ -523,12 +574,20 @@ fn solve_scc_linear_system(
             .iter()
             .map(|&g| if values[g].is_finite() { values[g] } else { 0.0 })
             .collect();
-        solve_sparse_bicgstab(m, &rows, &rhs, &init)
-            .unwrap_or_else(|| solve_sparse_gauss_seidel(m, &rows, &rhs, &init))
+        match solve_sparse_bicgstab(m, &rows, &rhs, &init) {
+            Some(v) => v,
+            None => solve_sparse_gauss_seidel(m, &rows, &rhs, &init)?,
+        }
     };
 
     for (i, &g) in scc.iter().enumerate() {
-        values[g] = sol[i].max(0.0);
+        let val = sol[i];
+        if !val.is_finite() || val < -1e-5 {
+            return Err(anyhow!(
+                "invalid non-finite or negative policy value ({val:.6e}) at state {g} in SCC of size {m}"
+            ));
+        }
+        values[g] = val.max(0.0);
     }
     Ok(())
 }
@@ -679,14 +738,15 @@ fn solve_sparse_bicgstab(
     None
 }
 
-/// Guaranteed-convergent Gauss-Seidel fallback for M-matrices.
+/// Guaranteed-convergent Gauss-Seidel fallback for M-matrices (errors if unconverged).
 fn solve_sparse_gauss_seidel(
     m: usize,
     rows: &[Vec<(usize, f64)>],
     rhs: &[f64],
     init: &[f64],
-) -> Vec<f64> {
+) -> Result<Vec<f64>> {
     let mut x = init.to_vec();
+    let mut last_diff = f64::INFINITY;
     for _ in 0..20_000 {
         let mut max_diff = 0.0f64;
         for i in 0..m {
@@ -700,9 +760,16 @@ fn solve_sparse_gauss_seidel(
             }
             x[i] = sum;
         }
+        last_diff = max_diff;
         if max_diff < 1e-11 {
-            break;
+            return Ok(x);
         }
     }
-    x
+    if last_diff < 1e-6 {
+        Ok(x)
+    } else {
+        Err(anyhow!(
+            "sparse Gauss-Seidel SCC solver did not converge (m={m}, max_diff={last_diff:.3e})"
+        ))
+    }
 }

@@ -84,6 +84,7 @@ fn test_poe2_ilvl_floor_with_max_tier_fallback() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -158,6 +159,7 @@ fn test_exact_analytical_geometric_solution() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -224,6 +226,7 @@ fn test_desecration_3_choice_reveal_beats_blind_roll() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let mut start = CraftState::empty();
@@ -397,6 +400,7 @@ fn test_normal_magic_rare_pipeline_legality() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -458,6 +462,7 @@ fn test_abyssal_echoes_and_omen_of_light_improvement() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let mut start = CraftState::empty_rare();
@@ -538,6 +543,7 @@ fn test_perfect_essence_requires_rare_and_always_removes_mod() {
         essences: vec!["Perfect Essence of Sorcery".into()],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -597,10 +603,10 @@ fn test_perfect_essence_requires_rare_and_always_removes_mod() {
     }
 }
 
-/// 11. Regression guard: PoE2 1.0.0 Fracturing Orb MUST require at least 4 fracturable
-///     (non-Desecrated) modifiers and NEVER fracture a Desecrated modifier (pre-1.0 1/3 trick removed).
+/// 11. Regression guard: PoE2 Fracturing Orb requires >= 4 total modifiers, counts Desecrated
+///     mods toward the 4-mod minimum, and NEVER fractures a Desecrated mod -> exact 1/3 odds on 3+1!
 #[test]
-fn test_poe2_1_0_fracturing_orb_excludes_desecrated_and_requires_4_fracturable() {
+fn test_unrevealed_bone_fracture_gives_one_third_odds() {
     use exile_craft_mdp::engine::state::DesecratedSlot;
 
     let ds = sample_dataset(true);
@@ -634,12 +640,13 @@ fn test_poe2_1_0_fracturing_orb_excludes_desecrated_and_requires_4_fracturable()
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
     let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_rare(), 0.05);
 
-    // Case A: 3-mod Rare (T1 Mana + 2 junk suffixes) -> NO Fracturing Orb and NO 1/3 Bone trick!
+    // Case A: 3-mod Rare (T1 Mana + 2 junk suffixes) -> NO Fracturing Orb!
     let mut s3 = CraftState::empty_rare();
     s3.target_mask = 1 << 0;
     s3.open_p = 2;
@@ -647,25 +654,39 @@ fn test_poe2_1_0_fracturing_orb_excludes_desecrated_and_requires_4_fracturable()
     let acts3 = engine.actions_from(&pool, s3);
     assert!(
         !acts3.iter().any(|a| a.name.contains("Fracturing")),
-        "3-mod Rare must NOT allow Fracturing Orb or legacy 1/3 Bone trick in PoE2 1.0.0"
+        "3-mod Rare must NOT allow Fracturing Orb"
     );
 
-    // Case B: 4-mod Rare where 1 mod is Desecrated (only 3 fracturable!) -> STILL illegal!
+    // Case B: 3 fracturable + 1 Desecrated mod (4 total!) -> LEGAL with exact 1/3 fracture chance!
     let mut s3_plus_des = s3;
     s3_plus_des.open_s = 0;
     s3_plus_des.desecrated = DesecratedSlot::JunkSuffix { is_low_ilvl: false };
+    assert_eq!(s3_plus_des.total_mods(), 4);
+    assert_eq!(s3_plus_des.fracturable_mods(), 3);
     let acts_des = engine.actions_from(&pool, s3_plus_des);
-    assert!(
-        !acts_des.iter().any(|a| a.name.contains("Fracturing")),
-        "3 fracturable + 1 Desecrated mod must NOT qualify for Fracturing Orb in PoE2 1.0.0"
-    );
+    let frac3 = acts_des
+        .iter()
+        .find(|a| a.name == "Fracturing Orb")
+        .expect("3 fracturable + 1 Desecrated (4 total) MUST qualify for Fracturing Orb");
+    if let exile_craft_mdp::engine::actions::TransitionKind::Standard(edges) = &frac3.kind {
+        let p_hit_target: f64 = edges
+            .iter()
+            .filter(|(ns, _)| ns.fractured.has_target(0))
+            .map(|(_, p)| *p)
+            .sum();
+        assert!(
+            (p_hit_target - (1.0 / 3.0)).abs() < 1e-9,
+            "expected exact 1/3 fracture chance across 3 fracturable mods (excluding Desecrated), got {p_hit_target}"
+        );
+    } else {
+        panic!("expected standard transition");
+    }
 
-    // Case C: 4 fracturable + 1 Desecrated (5 total: T1 Mana [Desecrated] + 2 junk P + 2 junk S?
-    // Put T1 Mana as normal, 1 junk P, 2 junk S, + 1 Desecrated junk S -> 4 fracturable mods!)
+    // Case C: 4 fracturable + 1 Desecrated (5 total) -> exact 1/4 fracture chance!
     let mut s4_plus_des = CraftState::empty_rare();
-    s4_plus_des.target_mask = 1 << 0; // T1 Mana (fracturable)
-    s4_plus_des.open_p = 1; // +1 junk prefix (fracturable)
-    s4_plus_des.open_s = 0; // 3 junk suffixes, 1 of which is Desecrated -> 2 fracturable + 1 desecrated
+    s4_plus_des.target_mask = 1 << 0;
+    s4_plus_des.open_p = 1;
+    s4_plus_des.open_s = 0;
     s4_plus_des.desecrated = DesecratedSlot::JunkSuffix { is_low_ilvl: false };
     assert_eq!(s4_plus_des.total_mods(), 5);
     assert_eq!(s4_plus_des.fracturable_mods(), 4);
@@ -796,6 +817,7 @@ fn test_recombinator_strips_junk_and_lucky_odds() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: true,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -867,6 +889,7 @@ fn test_bloodvial_1_0_marks_junk_suffix_and_fractures_ilvl65() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
     let ring_pool = ModPool::build(&ds_ring, &ring_spec).unwrap();
     let ring_eng = ActionEngine::new(&ds_ring, &ring_pool, &ring_spec, prices.clone(), CraftState::empty_rare(), 0.05);
@@ -911,6 +934,7 @@ fn test_bloodvial_1_0_marks_junk_suffix_and_fractures_ilvl65() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds_trap, &trap_spec).unwrap();
@@ -1042,6 +1066,7 @@ fn test_poe2_1_0_single_crafted_modifier_limit() {
         ],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -1155,6 +1180,7 @@ fn test_poe2_1_0_standalone_erasure_6mod_desecrate_and_magic_alchemy() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -1235,6 +1261,7 @@ fn test_poe2_1_0_forgemark_and_bloodmark_desecrate_loop() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -1348,6 +1375,7 @@ fn test_poe2_1_0_multi_forgemark_reforge_and_bloodforged_protection() {
         essences: vec!["Perfect Essence of Battle".into()],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -1472,6 +1500,7 @@ fn test_poe2_1_0_alloy_and_resistance_flux() {
         essences: vec!["Celestial Alloy".into(), "Perfect Essence of Battle".into()],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
     let pool_t = ModPool::build(&ds_trap, &trap_spec).unwrap();
     let eng_t = ActionEngine::new(&ds_trap, &pool_t, &trap_spec, prices.clone(), CraftState::empty_rare(), 0.25);
@@ -1537,6 +1566,7 @@ fn test_poe2_1_0_alloy_and_resistance_flux() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
     let pool_r = ModPool::build(&ds_ring, &ring_spec).unwrap();
     let eng_r = ActionEngine::new(&ds_ring, &pool_r, &ring_spec, prices, CraftState::empty_rare(), 0.05);
@@ -1612,6 +1642,7 @@ fn test_cross_side_mutually_exclusive_mod_groups() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).expect("build gloves pool");
@@ -1667,6 +1698,7 @@ fn test_forgemark_ilvl64_cap_incurable_hide_and_ancient_bone() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
+    allow_legacy_methods: false,
     };
 
     let mut st = CraftState::empty_rare();
@@ -1818,6 +1850,9 @@ fn test_poe2_1_0_live_price_sync_rates_and_items() {
     raw.insert("Blazing Flux".to_string(), 22.4);
     raw.insert("Celestial Alloy".to_string(), 154.0);
     raw.insert("Katla's Gloom".to_string(), 106.4);
+    raw.insert("Sanguar Resin".to_string(), 5.6);
+    raw.insert("Sanguar Thread".to_string(), 1.4);
+    raw.insert("Sanguar Oil".to_string(), 28.0);
 
     let table = normalize_prices_to_divines(&raw, GameMode::Poe2);
     let rates = table.exchange_rates.as_ref().expect("exchange_rates populated");
@@ -1830,7 +1865,227 @@ fn test_poe2_1_0_live_price_sync_rates_and_items() {
     assert!((table.get("blazing_flux").unwrap() - 0.08).abs() < 1e-3);
     assert!((table.get("Celestial Alloy").unwrap() - 0.55).abs() < 1e-3);
     assert!((table.get("katlas_gloom").unwrap() - 0.38).abs() < 1e-3);
+    assert!((table.get("sanguar_resin").unwrap() - 0.02).abs() < 1e-3);
+    assert!((table.get("sanguar_thread").unwrap() - 0.005).abs() < 1e-3);
+    assert!((table.get("sanguar_oil").unwrap() - 0.10).abs() < 1e-3);
 
     let fmt = table.format_multi_currency(10.0);
     assert!(fmt.contains("10.00div") && fmt.contains("280c") && fmt.contains("2800ex"), "got: {fmt}");
+}
+
+/// 25. Regression guard: Rolling a wrong (sub-target) tier of a target mod (e.g. T5 Mana when
+///     hunting T1 Mana) MUST set `blocked_target_mask` and block rolling T1 until removed!
+#[test]
+fn test_wrong_tier_target_blocks_target_until_removed() {
+    use exile_craft_mdp::engine::mod_pool::RollOutcome;
+
+    let ds = sample_dataset(true);
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![TargetClause {
+                group: "IncreasedMana".into(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 1,
+                min_required_level: None,
+            }],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::NormalExalt,
+            CraftingMethod::Annul,
+            CraftingMethod::NormalChaos,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+        allow_legacy_methods: false,
+    };
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, sample_prices(), CraftState::empty_rare(), 0.05);
+
+    // 1. From empty Rare, rolling must produce BOTH Target(0) (T1 Mana) and BlockedTarget{idx:0} (lower-tier Mana)!
+    let empty = CraftState::empty_rare();
+    let dist0 = pool.roll_distribution_abstract(&empty, Some(AffixSide::Prefix), 0, None, false, false);
+    assert!(
+        dist0.iter().any(|(o, p)| matches!(o, RollOutcome::Target(0)) && *p > 0.0),
+        "empty item must be able to roll T1 Mana"
+    );
+    assert!(
+        dist0.iter().any(|(o, p)| matches!(o, RollOutcome::BlockedTarget { idx: 0, .. }) && *p > 0.0),
+        "empty item must record lower-tier Mana rolls as BlockedTarget(0)"
+    );
+
+    // 2. Once BlockedTarget(0) is on the item, T1 Mana hit probability MUST be 0.0% until removed!
+    let mut blocked = empty;
+    blocked.blocked_target_mask = 1 << 0;
+    blocked.open_p = 2;
+    let dist_blk = pool.roll_distribution_abstract(&blocked, Some(AffixSide::Prefix), 0, None, false, false);
+    let p_target_while_blocked: f64 = dist_blk
+        .iter()
+        .filter(|(o, _)| matches!(o, RollOutcome::Target(0)))
+        .map(|(_, p)| *p)
+        .sum();
+    assert_eq!(
+        p_target_while_blocked, 0.0,
+        "rolling T1 Mana while a lower-tier Mana is already on the item MUST have 0.0 probability!"
+    );
+
+    // 3. Annulling the 1-mod blocked state MUST clear `blocked_target_mask` back to 0!
+    let rem = engine.removal_distribution(&pool, blocked, Some(AffixSide::Prefix), false);
+    assert_eq!(rem.len(), 1);
+    assert_eq!(rem[0].0.blocked_target_mask, 0);
+    assert_eq!(rem[0].0.open_p, 3);
+}
+
+/// 26. Regression guard: Bellman optimality residual is verified < 1e-6 AND PoE2 1.0 specs reject
+///     removed Recombinator methods unless `allow_legacy_methods = true`.
+#[test]
+fn test_bellman_optimality_residual_and_poe2_recombinator_guard() {
+    let bad_spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![TargetClause {
+                group: "IncreasedMana".into(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 1,
+                min_required_level: None,
+            }],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::Recombinator, CraftingMethod::NormalExalt],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+        allow_legacy_methods: false,
+    };
+    assert!(
+        bad_spec.validate().is_err(),
+        "PoE2 1.0 specs must reject Recombinator unless allow_legacy_methods = true"
+    );
+
+    let mut legacy_spec = bad_spec.clone();
+    legacy_spec.allow_legacy_methods = true;
+    assert!(legacy_spec.validate().is_ok());
+
+    // Solve a ChoiceReveal MDP (Desecration + Abyssal Echoes + Omen of Light) and confirm tight Bellman residual.
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let mut ok_spec = bad_spec;
+    ok_spec.enabled_methods = vec![
+        CraftingMethod::NormalExalt,
+        CraftingMethod::NormalChaos,
+        CraftingMethod::Annul,
+        CraftingMethod::Desecration,
+        CraftingMethod::OmenOfAbyssalEchoes,
+        CraftingMethod::OmenOfLight,
+    ];
+    let pool = ModPool::build(&ds, &ok_spec).unwrap();
+    let eng = ActionEngine::new(&ds, &pool, &ok_spec, prices, CraftState::empty_rare(), 0.05);
+    let graph = MdpGraph::build(&pool, &eng, CraftState::empty_rare());
+    let sol = solve_policy_iteration(&graph).unwrap();
+    assert!(
+        sol.bellman_residual < 1e-6,
+        "Bellman residual must be < 1e-6, got {:.3e}",
+        sol.bellman_residual
+    );
+}
+
+/// 27. Ground-truth validation: independent concrete-item Monte Carlo simulator (rolling real
+///     RePoE `ModDef` IDs with exact group exclusion) matches the abstract MDP `V*`!
+#[test]
+fn test_concrete_item_simulator_matches_mdp_ev() {
+    use exile_craft_mdp::data::spec::BuyInBase;
+    use exile_craft_mdp::solver::validator::validate_policy_concrete;
+
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let start_base = BuyInBase {
+        name: "Clean Rare Breach Ring".into(),
+        cost: 0.05,
+        rarity: Some(ItemRarity::Rare),
+        initial_mods: vec![],
+    };
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![start_base.clone()],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "IncreasedMana".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "CastSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::NormalExalt,
+            CraftingMethod::GreaterExalt,
+            CraftingMethod::NormalChaos,
+            CraftingMethod::Annul,
+            CraftingMethod::SinistralDextralOmens,
+            CraftingMethod::Desecration,
+            CraftingMethod::OmenOfLight,
+            CraftingMethod::RestartFromBase,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+        allow_legacy_methods: false,
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let start = pool
+        .state_from_buy_in_base(&start_base, &spec, false, false)
+        .unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, start, start_base.cost);
+    let graph = MdpGraph::build(&pool, &engine, start);
+    let sol = solve_policy_iteration(&graph).unwrap();
+
+    let report = validate_policy_concrete(
+        &ds,
+        &pool,
+        &spec,
+        &engine,
+        &graph,
+        &sol,
+        &start_base,
+        2_000,
+        2026,
+    );
+    assert_eq!(report.completed, 2_000, "all concrete rollouts must reach goal");
+    assert_eq!(report.unsupported_action_fallbacks, 0);
+    // With `blocked_target_mask` fixed, concrete-item mean should match abstract MDP V* tightly (< 8% delta)!
+    assert!(
+        report.rel_diff_pct.abs() < 8.0,
+        "concrete simulator mean ({:.3}) diverged from MDP V* ({:.3}) by {:.2}%",
+        report.concrete_mean_cost,
+        report.mdp_expected_cost,
+        report.rel_diff_pct
+    );
 }

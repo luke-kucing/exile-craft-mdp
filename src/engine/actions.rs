@@ -155,9 +155,35 @@ impl ActionEngine {
             RollOutcome::Target(i) => {
                 let side = pool.goal.targets[i as usize].side;
                 next.target_mask |= 1 << i;
+                next.blocked_target_mask &= !(1 << i);
                 match side {
                     AffixSide::Prefix => next.open_p = next.open_p.saturating_sub(1),
                     AffixSide::Suffix => next.open_s = next.open_s.saturating_sub(1),
+                }
+            }
+            RollOutcome::BlockedTarget {
+                idx,
+                is_low_ilvl,
+                tag_mask,
+            } => {
+                let side = pool.goal.targets[idx as usize].side;
+                next.blocked_target_mask |= 1 << idx;
+                match side {
+                    AffixSide::Prefix => {
+                        next.open_p = next.open_p.saturating_sub(1);
+                        if self.track_whittling && is_low_ilvl {
+                            next.junk_p_low = next.junk_p_low.saturating_add(1);
+                        }
+                    }
+                    AffixSide::Suffix => {
+                        next.open_s = next.open_s.saturating_sub(1);
+                        if self.track_whittling && is_low_ilvl {
+                            next.junk_s_low = next.junk_s_low.saturating_add(1);
+                        }
+                    }
+                }
+                if self.track_homogenising {
+                    next.junk_tags |= tag_mask;
                 }
             }
             RollOutcome::Junk {
@@ -203,6 +229,9 @@ impl ActionEngine {
         let mut next = self.apply_roll_outcome(pool, state, outcome);
         next.crafted = match outcome {
             RollOutcome::Target(i) => CraftedSlot::Target(i),
+            RollOutcome::BlockedTarget {
+                idx, is_low_ilvl, ..
+            } => CraftedSlot::BlockedTarget { idx, is_low_ilvl },
             RollOutcome::Junk {
                 side: AffixSide::Prefix,
                 is_low_ilvl,
@@ -228,6 +257,9 @@ impl ActionEngine {
         let mut next = self.apply_roll_outcome(pool, state, outcome);
         next.desecrated = match outcome {
             RollOutcome::Target(i) => DesecratedSlot::Target(i),
+            RollOutcome::BlockedTarget {
+                idx, is_low_ilvl, ..
+            } => DesecratedSlot::BlockedTarget { idx, is_low_ilvl },
             RollOutcome::Junk {
                 side: AffixSide::Prefix,
                 is_low_ilvl,
@@ -256,6 +288,27 @@ impl ActionEngine {
                 match side {
                     AffixSide::Prefix => next.open_p += 1,
                     AffixSide::Suffix => next.open_s += 1,
+                }
+            }
+            DesecratedSlot::BlockedTarget { idx, is_low_ilvl } => {
+                if state.fractured.has_blocked_target(idx) {
+                    return None;
+                }
+                let side = pool.goal.targets[idx as usize].side;
+                next.blocked_target_mask &= !(1 << idx);
+                match side {
+                    AffixSide::Prefix => {
+                        next.open_p += 1;
+                        if is_low_ilvl {
+                            next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                        }
+                    }
+                    AffixSide::Suffix => {
+                        next.open_s += 1;
+                        if is_low_ilvl {
+                            next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                        }
+                    }
                 }
             }
             DesecratedSlot::JunkPrefix { is_low_ilvl } => {
@@ -365,7 +418,7 @@ impl ActionEngine {
             }
         }
 
-        // 3. Removable junk prefixes (tracking desecrated, crafted, and unrevealed Forgemarks)
+        // 3. Removable junk prefixes (explicitly tracking blocked targets, desecrated, crafted, and Forgemarks)
         if allow_p {
             let total_jp = state.junk_p_total(pool.goal.prefix_target_mask);
             let frac_jp = state.fractured.junk_p;
@@ -373,8 +426,60 @@ impl ActionEngine {
             if rem_jp > 0 {
                 let fmark_p = state.forgemark_p.min(rem_jp);
                 let unmk_rem_jp = rem_jp.saturating_sub(fmark_p);
-                let low_jp = state.junk_p_low.min(unmk_rem_jp);
-                let high_jp = unmk_rem_jp.saturating_sub(low_jp);
+
+                // First account for removable blocked target prefixes (wrong-tier target mods)!
+                let mut rem_blocked_p_ids: SmallVec<[u8; 4]> = SmallVec::new();
+                for (i, t) in pool.goal.targets.iter().enumerate() {
+                    if t.side == AffixSide::Prefix
+                        && (state.blocked_target_mask & (1 << i)) != 0
+                        && !state.fractured.has_blocked_target(i as u8)
+                    {
+                        rem_blocked_p_ids.push(i as u8);
+                    }
+                }
+                let blocked_p_cnt = (rem_blocked_p_ids.len() as u8).min(unmk_rem_jp);
+                let non_blocked_unmk_jp = unmk_rem_jp.saturating_sub(blocked_p_cnt);
+
+                // Split `junk_p_low` between blocked targets and anonymous junk prefixes.
+                let mut rem_low_p = state.junk_p_low.min(unmk_rem_jp);
+                for &b_idx in rem_blocked_p_ids.iter().take(blocked_p_cnt as usize) {
+                    let mut next = state;
+                    next.open_p += 1;
+                    next.blocked_target_mask &= !(1 << b_idx);
+                    let mut was_low = false;
+                    if let DesecratedSlot::BlockedTarget { idx, is_low_ilvl } = state.desecrated
+                        && idx == b_idx
+                    {
+                        next.desecrated = DesecratedSlot::None;
+                        was_low |= is_low_ilvl;
+                    }
+                    if let CraftedSlot::BlockedTarget { idx, is_low_ilvl } = state.crafted
+                        && idx == b_idx
+                    {
+                        next.crafted = CraftedSlot::None;
+                        was_low |= is_low_ilvl;
+                    }
+                    if rem_low_p > non_blocked_unmk_jp || was_low {
+                        if rem_low_p > 0 {
+                            next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                            rem_low_p = rem_low_p.saturating_sub(1);
+                        }
+                        was_low = true;
+                    }
+                    let c = next.canonicalize(
+                        pool.goal.prefix_target_mask,
+                        pool.goal.suffix_target_mask,
+                        self.track_whittling,
+                        self.track_homogenising,
+                    );
+                    if was_low {
+                        low_junk_candidates.push((c, 1.0));
+                    }
+                    candidates.push((c, 1.0));
+                }
+
+                let low_jp = rem_low_p.min(non_blocked_unmk_jp);
+                let high_jp = non_blocked_unmk_jp.saturating_sub(low_jp);
 
                 let des_is_low_jp = matches!(
                     state.desecrated,
@@ -504,7 +609,7 @@ impl ActionEngine {
             }
         }
 
-        // 4. Removable junk suffixes (tracking desecrated, crafted, unrevealed Forgemarks, and Bloodmark)
+        // 4. Removable junk suffixes (tracking blocked targets, desecrated, crafted, Forgemarks, and Bloodmark)
         if allow_s {
             let total_js = state.junk_s_total(pool.goal.suffix_target_mask);
             let frac_js = state.fractured.junk_s;
@@ -513,8 +618,59 @@ impl ActionEngine {
                 let bmark_s = u8::from(state.has_bloodmark).min(rem_js);
                 let fmark_s = state.forgemark_s.min(rem_js.saturating_sub(bmark_s));
                 let unmk_rem_js = rem_js.saturating_sub(bmark_s + fmark_s);
-                let low_js = state.junk_s_low.min(unmk_rem_js);
-                let high_js = unmk_rem_js.saturating_sub(low_js);
+
+                // First account for removable blocked target suffixes (wrong-tier target mods)!
+                let mut rem_blocked_s_ids: SmallVec<[u8; 4]> = SmallVec::new();
+                for (i, t) in pool.goal.targets.iter().enumerate() {
+                    if t.side == AffixSide::Suffix
+                        && (state.blocked_target_mask & (1 << i)) != 0
+                        && !state.fractured.has_blocked_target(i as u8)
+                    {
+                        rem_blocked_s_ids.push(i as u8);
+                    }
+                }
+                let blocked_s_cnt = (rem_blocked_s_ids.len() as u8).min(unmk_rem_js);
+                let non_blocked_unmk_js = unmk_rem_js.saturating_sub(blocked_s_cnt);
+
+                let mut rem_low_s = state.junk_s_low.min(unmk_rem_js);
+                for &b_idx in rem_blocked_s_ids.iter().take(blocked_s_cnt as usize) {
+                    let mut next = state;
+                    next.open_s += 1;
+                    next.blocked_target_mask &= !(1 << b_idx);
+                    let mut was_low = false;
+                    if let DesecratedSlot::BlockedTarget { idx, is_low_ilvl } = state.desecrated
+                        && idx == b_idx
+                    {
+                        next.desecrated = DesecratedSlot::None;
+                        was_low |= is_low_ilvl;
+                    }
+                    if let CraftedSlot::BlockedTarget { idx, is_low_ilvl } = state.crafted
+                        && idx == b_idx
+                    {
+                        next.crafted = CraftedSlot::None;
+                        was_low |= is_low_ilvl;
+                    }
+                    if rem_low_s > non_blocked_unmk_js || was_low {
+                        if rem_low_s > 0 {
+                            next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                            rem_low_s = rem_low_s.saturating_sub(1);
+                        }
+                        was_low = true;
+                    }
+                    let c = next.canonicalize(
+                        pool.goal.prefix_target_mask,
+                        pool.goal.suffix_target_mask,
+                        self.track_whittling,
+                        self.track_homogenising,
+                    );
+                    if was_low {
+                        low_junk_candidates.push((c, 1.0));
+                    }
+                    candidates.push((c, 1.0));
+                }
+
+                let low_js = rem_low_s.min(non_blocked_unmk_js);
+                let high_js = non_blocked_unmk_js.saturating_sub(low_js);
 
                 let des_is_low_js = matches!(
                     state.desecrated,
@@ -1390,9 +1546,10 @@ impl ActionEngine {
         }
 
         // --- 4. Fracturing Orb ---
-        // PoE2 1.0.0 rule (Conquerors of Wraeclast patch notes):
-        //   - Desecrated modifiers and unrevealed Forgemarks/Bloodmarks CANNOT be fractured!
-        //   - Fracturing Orbs require at least 4 *fracturable* modifiers and no existing fracture!
+        // PoE2 rule:
+        //   - Requires at least 4 total modifiers (`state.total_mods() >= 4`) and no existing fracture.
+        //   - Desecrated modifiers and unrevealed Forgemarks/Bloodmarks CANNOT be fractured,
+        //     but STILL count toward the 4-mod minimum (enabling the 3 regular + 1 desecrated = 1/3 fracture!).
         //   - Skip if a Bloodforged-only required target is still missing (fracturing locks out Bloodvials!).
         let missing_bloodforged_req = (state.target_mask & pool.bloodforged_only_required_mask)
             != pool.bloodforged_only_required_mask;
@@ -1407,7 +1564,8 @@ impl ActionEngine {
                 state.total_mods()
             };
             if frac_cost > 0.0
-                && fracturable >= 4
+                && state.total_mods() >= 4
+                && fracturable >= 1
                 && let Some(trans) = self.build_fracture_transitions(pool, state)
             {
                 actions.push(CraftAction {
@@ -1487,52 +1645,76 @@ impl ActionEngine {
                     }
 
                     // 1. Mark bad Desecrated Prefix -> strips Desecrated tag (Forgemark-Desecrate loop!)
-                    if let DesecratedSlot::JunkPrefix { is_low_ilvl } = state.desecrated
-                        && unmk_jp > 0
-                    {
-                        let mut next = state;
-                        next.desecrated = DesecratedSlot::None;
-                        next.forgemark_p += 1;
-                        next.mark_tier = tier;
-                        if is_low_ilvl {
-                            next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                    if unmk_jp > 0 {
+                        let des_prefix_blocked: Option<(Option<u8>, bool)> = match state.desecrated {
+                            DesecratedSlot::JunkPrefix { is_low_ilvl } => Some((None, is_low_ilvl)),
+                            DesecratedSlot::BlockedTarget { idx, is_low_ilvl }
+                                if pool.goal.targets[idx as usize].side == AffixSide::Prefix =>
+                            {
+                                Some((Some(idx), is_low_ilvl))
+                            }
+                            _ => None,
+                        };
+                        if let Some((blk_idx, is_low_ilvl)) = des_prefix_blocked {
+                            let mut next = state;
+                            next.desecrated = DesecratedSlot::None;
+                            if let Some(bi) = blk_idx {
+                                next.blocked_target_mask &= !(1 << bi);
+                            }
+                            next.forgemark_p += 1;
+                            next.mark_tier = tier;
+                            if is_low_ilvl {
+                                next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                            }
+                            let next = next.canonicalize(
+                                pool.goal.prefix_target_mask,
+                                pool.goal.suffix_target_mask,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            );
+                            actions.push(CraftAction {
+                                name: format!("Apply {label} over Desecrated Prefix"),
+                                cost,
+                                kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                                is_reset: false,
+                            });
                         }
-                        let next = next.canonicalize(
-                            pool.goal.prefix_target_mask,
-                            pool.goal.suffix_target_mask,
-                            self.track_whittling,
-                            self.track_homogenising,
-                        );
-                        actions.push(CraftAction {
-                            name: format!("Apply {label} over Desecrated Prefix"),
-                            cost,
-                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
-                            is_reset: false,
-                        });
                     }
                     // 2. Mark bad Desecrated Suffix -> strips Desecrated tag (Forgemark-Desecrate loop!)
-                    if let DesecratedSlot::JunkSuffix { is_low_ilvl } = state.desecrated
-                        && unmk_js > 0
-                    {
-                        let mut next = state;
-                        next.desecrated = DesecratedSlot::None;
-                        next.forgemark_s += 1;
-                        next.mark_tier = tier;
-                        if is_low_ilvl {
-                            next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                    if unmk_js > 0 {
+                        let des_suffix_blocked: Option<(Option<u8>, bool)> = match state.desecrated {
+                            DesecratedSlot::JunkSuffix { is_low_ilvl } => Some((None, is_low_ilvl)),
+                            DesecratedSlot::BlockedTarget { idx, is_low_ilvl }
+                                if pool.goal.targets[idx as usize].side == AffixSide::Suffix =>
+                            {
+                                Some((Some(idx), is_low_ilvl))
+                            }
+                            _ => None,
+                        };
+                        if let Some((blk_idx, is_low_ilvl)) = des_suffix_blocked {
+                            let mut next = state;
+                            next.desecrated = DesecratedSlot::None;
+                            if let Some(bi) = blk_idx {
+                                next.blocked_target_mask &= !(1 << bi);
+                            }
+                            next.forgemark_s += 1;
+                            next.mark_tier = tier;
+                            if is_low_ilvl {
+                                next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                            }
+                            let next = next.canonicalize(
+                                pool.goal.prefix_target_mask,
+                                pool.goal.suffix_target_mask,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            );
+                            actions.push(CraftAction {
+                                name: format!("Apply {label} over Desecrated Suffix"),
+                                cost,
+                                kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                                is_reset: false,
+                            });
                         }
-                        let next = next.canonicalize(
-                            pool.goal.prefix_target_mask,
-                            pool.goal.suffix_target_mask,
-                            self.track_whittling,
-                            self.track_homogenising,
-                        );
-                        actions.push(CraftAction {
-                            name: format!("Apply {label} over Desecrated Suffix"),
-                            cost,
-                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
-                            is_reset: false,
-                        });
                     }
                     // 3. Mark unwanted Crafted Junk Prefix/Suffix -> frees 1-Crafted-Mod slot!
                     if let CraftedSlot::JunkPrefix { is_low_ilvl } = state.crafted
@@ -1581,10 +1763,44 @@ impl ActionEngine {
                             is_reset: false,
                         });
                     }
-                    // 4. Mark regular unmarked junk Prefix / Suffix
+                    // 4. Mark regular unmarked junk / blocked-target Prefix or Suffix
+                    if unmk_jp > 0 && has_p_targets {
+                        for (i, t) in pool.goal.targets.iter().enumerate() {
+                            if t.side == AffixSide::Prefix
+                                && (state.blocked_target_mask & (1 << i)) != 0
+                            {
+                                let mut next = state;
+                                next.blocked_target_mask &= !(1 << i);
+                                if matches!(next.desecrated, DesecratedSlot::BlockedTarget { idx, .. } if idx == i as u8) {
+                                    next.desecrated = DesecratedSlot::None;
+                                }
+                                if matches!(next.crafted, CraftedSlot::BlockedTarget { idx, .. } if idx == i as u8) {
+                                    next.crafted = CraftedSlot::None;
+                                }
+                                next.forgemark_p += 1;
+                                next.mark_tier = tier;
+                                if next.junk_p_low > 0 {
+                                    next.junk_p_low -= 1;
+                                }
+                                let next = next.canonicalize(
+                                    pool.goal.prefix_target_mask,
+                                    pool.goal.suffix_target_mask,
+                                    self.track_whittling,
+                                    self.track_homogenising,
+                                );
+                                actions.push(CraftAction {
+                                    name: format!("Apply {label} over Blocked {}", t.group),
+                                    cost,
+                                    kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                                    is_reset: false,
+                                });
+                            }
+                        }
+                    }
                     let plain_jp = unmk_jp.saturating_sub(
                         u8::from(matches!(state.desecrated, DesecratedSlot::JunkPrefix { .. }))
-                            + u8::from(matches!(state.crafted, CraftedSlot::JunkPrefix { .. })),
+                            + u8::from(matches!(state.crafted, CraftedSlot::JunkPrefix { .. }))
+                            + (state.blocked_target_mask & pool.goal.prefix_target_mask).count_ones() as u8,
                     );
                     if plain_jp > 0 && has_p_targets {
                         let mut next = state;
@@ -1606,9 +1822,43 @@ impl ActionEngine {
                             is_reset: false,
                         });
                     }
+                    if unmk_js > 0 && has_s_targets {
+                        for (i, t) in pool.goal.targets.iter().enumerate() {
+                            if t.side == AffixSide::Suffix
+                                && (state.blocked_target_mask & (1 << i)) != 0
+                            {
+                                let mut next = state;
+                                next.blocked_target_mask &= !(1 << i);
+                                if matches!(next.desecrated, DesecratedSlot::BlockedTarget { idx, .. } if idx == i as u8) {
+                                    next.desecrated = DesecratedSlot::None;
+                                }
+                                if matches!(next.crafted, CraftedSlot::BlockedTarget { idx, .. } if idx == i as u8) {
+                                    next.crafted = CraftedSlot::None;
+                                }
+                                next.forgemark_s += 1;
+                                next.mark_tier = tier;
+                                if next.junk_s_low > 0 {
+                                    next.junk_s_low -= 1;
+                                }
+                                let next = next.canonicalize(
+                                    pool.goal.prefix_target_mask,
+                                    pool.goal.suffix_target_mask,
+                                    self.track_whittling,
+                                    self.track_homogenising,
+                                );
+                                actions.push(CraftAction {
+                                    name: format!("Apply {label} over Blocked {}", t.group),
+                                    cost,
+                                    kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                                    is_reset: false,
+                                });
+                            }
+                        }
+                    }
                     let plain_js = unmk_js.saturating_sub(
                         u8::from(matches!(state.desecrated, DesecratedSlot::JunkSuffix { .. }))
-                            + u8::from(matches!(state.crafted, CraftedSlot::JunkSuffix { .. })),
+                            + u8::from(matches!(state.crafted, CraftedSlot::JunkSuffix { .. }))
+                            + (state.blocked_target_mask & pool.goal.suffix_target_mask).count_ones() as u8,
                     );
                     if plain_js > 0 && has_s_targets {
                         let mut next = state;
@@ -1980,9 +2230,9 @@ impl ActionEngine {
                         if state.has_crafted() {
                             continue;
                         }
-                        // Cannot apply if item already has this target mod group.
+                        // Cannot apply if item already has this target mod group (either hit OR wrong-tier blocked!).
                         if let Some(t_idx) = ess.target_index
-                            && (state.target_mask & (1 << t_idx)) != 0
+                            && ((state.target_mask | state.blocked_target_mask) & (1 << t_idx)) != 0
                         {
                             continue;
                         }
@@ -2277,33 +2527,102 @@ impl ActionEngine {
             }
         }
         let non_frac_jp = if exclude_special {
-            u8::from(matches!(state.desecrated, DesecratedSlot::JunkPrefix { .. }))
-                + state.forgemark_p
+            let des_p = match state.desecrated {
+                DesecratedSlot::JunkPrefix { .. } => 1,
+                DesecratedSlot::BlockedTarget { idx, .. }
+                    if pool.goal.targets[idx as usize].side == AffixSide::Prefix =>
+                {
+                    1
+                }
+                _ => 0,
+            };
+            des_p + state.forgemark_p
         } else {
             0
         };
         let jp = state
             .junk_p_total(pool.goal.prefix_target_mask)
             .saturating_sub(non_frac_jp);
-        if jp > 0 {
+        let mut frac_blocked_p = 0u8;
+        for (i, t) in pool.goal.targets.iter().enumerate() {
+            if t.side == AffixSide::Prefix && (state.blocked_target_mask & (1 << i)) != 0 {
+                if exclude_special
+                    && matches!(state.desecrated, DesecratedSlot::BlockedTarget { idx, .. } if idx == i as u8)
+                {
+                    continue;
+                }
+                let mut next = state;
+                next.fractured.mark_blocked_target(i as u8, AffixSide::Prefix);
+                let next = next.canonicalize(
+                    pool.goal.prefix_target_mask,
+                    pool.goal.suffix_target_mask,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                choices.push((next, 1.0));
+                frac_blocked_p += 1;
+            }
+        }
+        let plain_jp = jp.saturating_sub(frac_blocked_p);
+        if plain_jp > 0 {
             let mut next = state;
             next.fractured.junk_p = next.fractured.junk_p.saturating_add(1);
-            choices.push((next, jp as f64));
+            let next = next.canonicalize(
+                pool.goal.prefix_target_mask,
+                pool.goal.suffix_target_mask,
+                self.track_whittling,
+                self.track_homogenising,
+            );
+            choices.push((next, plain_jp as f64));
         }
         let non_frac_js = if exclude_special {
-            u8::from(matches!(state.desecrated, DesecratedSlot::JunkSuffix { .. }))
-                + state.forgemark_s
-                + u8::from(state.has_bloodmark)
+            let des_s = match state.desecrated {
+                DesecratedSlot::JunkSuffix { .. } => 1,
+                DesecratedSlot::BlockedTarget { idx, .. }
+                    if pool.goal.targets[idx as usize].side == AffixSide::Suffix =>
+                {
+                    1
+                }
+                _ => 0,
+            };
+            des_s + state.forgemark_s + u8::from(state.has_bloodmark)
         } else {
             0
         };
         let js = state
             .junk_s_total(pool.goal.suffix_target_mask)
             .saturating_sub(non_frac_js);
-        if js > 0 {
+        let mut frac_blocked_s = 0u8;
+        for (i, t) in pool.goal.targets.iter().enumerate() {
+            if t.side == AffixSide::Suffix && (state.blocked_target_mask & (1 << i)) != 0 {
+                if exclude_special
+                    && matches!(state.desecrated, DesecratedSlot::BlockedTarget { idx, .. } if idx == i as u8)
+                {
+                    continue;
+                }
+                let mut next = state;
+                next.fractured.mark_blocked_target(i as u8, AffixSide::Suffix);
+                let next = next.canonicalize(
+                    pool.goal.prefix_target_mask,
+                    pool.goal.suffix_target_mask,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                choices.push((next, 1.0));
+                frac_blocked_s += 1;
+            }
+        }
+        let plain_js = js.saturating_sub(frac_blocked_s);
+        if plain_js > 0 {
             let mut next = state;
             next.fractured.junk_s = next.fractured.junk_s.saturating_add(1);
-            choices.push((next, js as f64));
+            let next = next.canonicalize(
+                pool.goal.prefix_target_mask,
+                pool.goal.suffix_target_mask,
+                self.track_whittling,
+                self.track_homogenising,
+            );
+            choices.push((next, plain_js as f64));
         }
         if choices.is_empty() {
             None
@@ -2367,10 +2686,19 @@ impl ActionEngine {
                         let mut ns = self.apply_roll_outcome(pool, st, out);
                         match out {
                             RollOutcome::Target(i) => ns.fractured.mark_target(i),
+                            RollOutcome::BlockedTarget { idx, .. } => {
+                                ns.fractured.mark_blocked_target(idx, AffixSide::Prefix);
+                            }
                             RollOutcome::Junk { .. } => {
                                 ns.fractured.junk_p = ns.fractured.junk_p.saturating_add(1);
                             }
                         }
+                        let ns = ns.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
                         *next_map.entry(ns).or_insert(0.0) += prob * p;
                     }
                 }
@@ -2399,10 +2727,19 @@ impl ActionEngine {
                         let mut ns = self.apply_roll_outcome(pool, st, out);
                         match out {
                             RollOutcome::Target(i) => ns.fractured.mark_target(i),
+                            RollOutcome::BlockedTarget { idx, .. } => {
+                                ns.fractured.mark_blocked_target(idx, AffixSide::Suffix);
+                            }
                             RollOutcome::Junk { .. } => {
                                 ns.fractured.junk_s = ns.fractured.junk_s.saturating_add(1);
                             }
                         }
+                        let ns = ns.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
                         *next_map.entry(ns).or_insert(0.0) += prob * p;
                     }
                 }
@@ -2426,10 +2763,19 @@ impl ActionEngine {
                         let mut ns = self.apply_roll_outcome(pool, st, out);
                         match out {
                             RollOutcome::Target(i) => ns.fractured.mark_target(i),
+                            RollOutcome::BlockedTarget { idx, .. } => {
+                                ns.fractured.mark_blocked_target(idx, AffixSide::Suffix);
+                            }
                             RollOutcome::Junk { .. } => {
                                 ns.fractured.junk_s = ns.fractured.junk_s.saturating_add(1);
                             }
                         }
+                        let ns = ns.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
                         *next_map.entry(ns).or_insert(0.0) += prob * p;
                     }
                 }
