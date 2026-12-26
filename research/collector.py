@@ -459,7 +459,58 @@ def upsert_trade_entries(
         rune_mods = item.get("runeMods") or []
         has_desec = 1 if (item.get("desecrated") or desecrated_mods) else 0
         has_frac = 1 if (item.get("fractured") or fractured_mods) else 0
-        mod_count = len(fractured_mods) + len(desecrated_mods) + len(crafted_mods) + len(explicit_mods)
+        has_craft = 1 if crafted_mods else 0
+
+        # PoE2 1.0.0 Trade2 returns structured mod dicts inside `explicitMods` with exact
+        # `description`, `hash`, `domain`, `flags` (`fractured`/`desecrated`/`crafted`/`forgemarked`),
+        # and `mods: [{name, tier: "P1"/"S2", level, magnitudes}]`!
+        parsed_mods = []
+        idx = 0
+        for fallback_kind, mlist in (
+            ("fractured", fractured_mods),
+            ("desecrated", desecrated_mods),
+            ("crafted", crafted_mods),
+            ("explicit", explicit_mods),
+            ("implicit", implicit_mods),
+            ("rune", rune_mods),
+        ):
+            for entry_m in mlist:
+                if isinstance(entry_m, dict):
+                    desc = str(entry_m.get("description") or "")
+                    flags = entry_m.get("flags") or {}
+                    dom = str(entry_m.get("domain") or fallback_kind).lower()
+                    if flags.get("fractured") or dom == "fractured":
+                        mkind = "fractured"
+                        has_frac = 1
+                    elif flags.get("desecrated") or dom == "desecrated":
+                        mkind = "desecrated"
+                        has_desec = 1
+                    elif flags.get("crafted") or dom == "crafted":
+                        mkind = "crafted"
+                        has_craft = 1
+                    else:
+                        mkind = fallback_kind
+                    stat_hash = entry_m.get("hash")
+                    side = None
+                    tier_num = None
+                    req_lvl = None
+                    m_info = (entry_m.get("mods") or [None])[0]
+                    if isinstance(m_info, dict):
+                        t_str = str(m_info.get("tier") or "")
+                        if t_str.startswith("P") and t_str[1:].isdigit():
+                            side = "prefix"
+                            tier_num = int(t_str[1:])
+                        elif t_str.startswith("S") and t_str[1:].isdigit():
+                            side = "suffix"
+                            tier_num = int(t_str[1:])
+                        if isinstance(m_info.get("level"), int):
+                            req_lvl = m_info["level"]
+                    parsed_mods.append((lid, idx, mkind, desc, stat_hash, side, tier_num, req_lvl))
+                else:
+                    parsed_mods.append((lid, idx, fallback_kind, str(entry_m), None, None, None, None))
+                idx += 1
+
+        mod_count = sum(1 for r in parsed_mods if r[2] in ("explicit", "fractured", "desecrated", "crafted"))
 
         acct = (listing.get("account") or {}).get("name")
         shash = hash_seller(acct, salt)
@@ -484,29 +535,16 @@ def upsert_trade_entries(
             (
                 lid, league, slot, base_type, rank, slot, ilvl, rarity,
                 segment, trade_status, price_band, shash, corrupted, has_frac,
-                has_desec, 1 if crafted_mods else 0, mod_count, float(amt), cur, price_div,
+                has_desec, has_craft, mod_count, float(amt), cur, price_div,
                 is_outlier, indexed_ts, ts, ts, ts,
             ),
         )
 
         conn.execute("DELETE FROM item_mods WHERE listing_id = ?", (lid,))
-        mod_rows = []
-        idx = 0
-        for kind, mlist in (
-            ("fractured", fractured_mods),
-            ("desecrated", desecrated_mods),
-            ("crafted", crafted_mods),
-            ("explicit", explicit_mods),
-            ("implicit", implicit_mods),
-            ("rune", rune_mods),
-        ):
-            for mtxt in mlist:
-                mod_rows.append((lid, idx, kind, str(mtxt), None, None, None, None))
-                idx += 1
-        if mod_rows:
+        if parsed_mods:
             conn.executemany(
                 "INSERT INTO item_mods VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                mod_rows,
+                parsed_mods,
             )
         observed.append((shash or lid, price_div))
     return observed
