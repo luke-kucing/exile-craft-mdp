@@ -1,0 +1,95 @@
+# Option 1: Heavy Trap (~735 pDPS, 100% Rearm) + >= +3 Levels (Perfect Essence of Battle OR natural +3/+4/+5)
+game = "poe2"
+base_item = "Heavy Trap"
+ilvl = 82
+
+enabled_methods = [
+  "transmute_augment",
+  "greater_transmute_augment",
+  "perfect_transmute_augment",
+  "regal",
+  "greater_regal",
+  "perfect_regal",
+  "alchemy",
+  "normal_exalt",
+  "greater_exalt",
+  "perfect_exalt",
+  "annul",
+  "normal_chaos",
+  "greater_chaos",
+  "perfect_chaos",
+  "sinistral_dextral_omens",
+  "chaos_whittling",
+  "fracturing_orb",
+  "bloodvial_reforge",
+  "desecration",
+  "omen_of_abyssal_echoes",
+  "omen_of_light",
+  "essence",
+  "crystallisation_omens",
+  "restart_from_base",
+]
+
+essences = [
+  "Greater Essence of Abrasion",
+  "Perfect Essence of Abrasion",
+  "Greater Essence of Haste",
+  "Perfect Essence of Battle",
+]
+
+[[buy_in_bases]]
+name = "Clean Normal ilvl82 Heavy Trap"
+cost = 0.25
+rarity = "normal"
+initial_mods = []
+
+[[buy_in_bases]]
+name = "Magic T1-T2 %Phys Heavy Trap"
+cost = 2.00
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "LocalPhysicalDamagePercent"
+side = "prefix"
+tier_max = 2
+
+[[buy_in_bases]]
+name = "Fractured T2+ %Phys Heavy Trap"
+cost = 10.00
+rarity = "rare"
+[[buy_in_bases.initial_mods]]
+group = "LocalPhysicalDamagePercent"
+side = "prefix"
+tier_max = 2
+fractured = true
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "LocalPhysicalDamagePercent"
+side = "prefix"
+tier_max = 2
+
+[[goal.all_of]]
+group = "LocalAddedPhysicalDamage"
+side = "prefix"
+tier_max = 2
+
+[[goal.all_of]]
+group = "IncreasedAttackSpeed"
+side = "suffix"
+tier_max = 2
+
+[[goal.all_of]]
+group = "TrapSkillLevel"
+side = "suffix"
+tier_max = 3
+
+[risk]
+budget = 15.0
+budget_buckets = 120
+risk_aversion_lambda = 0.08
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 0

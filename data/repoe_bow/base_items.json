@@ -1,0 +1,8 @@
+{
+  "Metadata/Items/Weapons/TwoHandWeapons/Bows/GeminiBow": {
+    "domain": "item",
+    "item_class": "Bow",
+    "name": "Gemini Bow",
+    "tags": ["bow", "two_hand_weapon", "weapon", "ranged", "default"]
+  }
+}

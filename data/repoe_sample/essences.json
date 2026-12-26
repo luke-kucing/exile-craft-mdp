@@ -1,0 +1,28 @@
+{
+  "Perfect Essence of Sorcery": {
+    "name": "Perfect Essence of Sorcery",
+    "tier": 4,
+    "is_poe2_targeted": true,
+    "mods": {
+      "Ring": "EssenceCastSpeed",
+      "ring": "EssenceCastSpeed"
+    }
+  },
+  "Perfect Essence of the Mind": {
+    "name": "Perfect Essence of the Mind",
+    "tier": 4,
+    "is_poe2_targeted": true,
+    "mods": {
+      "Ring": "EssenceMana",
+      "ring": "EssenceMana"
+    }
+  },
+  "Deafening Essence of Misery": {
+    "name": "Deafening Essence of Misery",
+    "tier": 7,
+    "is_poe2_targeted": false,
+    "mods": {
+      "Ring": "EssenceCastSpeed"
+    }
+  }
+}

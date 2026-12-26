@@ -1,0 +1,32 @@
+{
+  "Metadata/Items/Weapons/TwoHandWeapons/Traps/HeavyTrap": {
+    "domain": "item",
+    "item_class": "Trap",
+    "name": "Heavy Trap",
+    "tags": ["trap", "two_hand_weapon", "weapon", "ranged", "default"]
+  },
+  "Metadata/Items/Weapons/TwoHandWeapons/Traps/LeadTrap": {
+    "domain": "item",
+    "item_class": "Trap",
+    "name": "Lead Trap",
+    "tags": ["trap", "two_hand_weapon", "weapon", "ranged", "default"]
+  },
+  "Metadata/Items/Weapons/TwoHandWeapons/Traps/MasterworkTrap": {
+    "domain": "item",
+    "item_class": "Trap",
+    "name": "Masterwork Trap",
+    "tags": ["trap", "two_hand_weapon", "weapon", "ranged", "default"]
+  },
+  "Metadata/Items/Weapons/TwoHandWeapons/Traps/ArsonistsTrap": {
+    "domain": "item",
+    "item_class": "Trap",
+    "name": "Arsonist's Trap",
+    "tags": ["trap", "two_hand_weapon", "weapon", "ranged", "default"]
+  },
+  "Metadata/Items/Weapons/TwoHandWeapons/Traps/MechanisedTrap": {
+    "domain": "item",
+    "item_class": "Trap",
+    "name": "Mechanised Trap",
+    "tags": ["trap", "two_hand_weapon", "weapon", "ranged", "default"]
+  }
+}

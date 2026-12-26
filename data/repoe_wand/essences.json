@@ -1,0 +1,11 @@
+{
+  "Perfect Essence of Sorcery": {
+    "name": "Perfect Essence of Sorcery",
+    "tier": 4,
+    "is_poe2_targeted": true,
+    "mods": {
+      "Wand": "EssenceWandCastSpeed",
+      "wand": "EssenceWandCastSpeed"
+    }
+  }
+}

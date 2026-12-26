@@ -1,0 +1,14 @@
+{
+  "Metadata/Items/Rings/BreachRing": {
+    "domain": "item",
+    "item_class": "Ring",
+    "name": "Breach Ring",
+    "tags": ["ring", "breach_ring", "default"]
+  },
+  "Metadata/Items/Rings/AmethystRing": {
+    "domain": "item",
+    "item_class": "Ring",
+    "name": "Amethyst Ring",
+    "tags": ["ring", "amethyst_ring", "default"]
+  }
+}

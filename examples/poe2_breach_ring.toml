@@ -1,0 +1,69 @@
+game = "poe2"
+base_item = "Breach Ring"
+ilvl = 82
+
+enabled_methods = [
+  "normal_exalt",
+  "greater_exalt",
+  "perfect_exalt",
+  "annul",
+  "normal_chaos",
+  "greater_chaos",
+  "sinistral_dextral_omens",
+  "chaos_whittling",
+  "desecration",
+  "essence",
+  "restart_from_base",
+]
+
+essences = [
+  "Perfect Essence of Sorcery",
+  "Perfect Essence of the Mind",
+]
+
+[[buy_in_bases]]
+name = "Clean ilvl82 Breach Ring"
+cost = 0.05
+initial_mods = []
+
+[[buy_in_bases]]
+name = "Fractured T1 Mana Breach Ring"
+cost = 4.0
+[[buy_in_bases.initial_mods]]
+group = "IncreasedMana"
+side = "prefix"
+tier_max = 1
+fractured = true
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "IncreasedMana"
+side = "prefix"
+tier_max = 2
+
+[[goal.all_of]]
+group = "CastSpeed"
+side = "suffix"
+tier_max = 2
+
+[[goal.at_least_groups]]
+k = 1
+[[goal.at_least_groups.of]]
+group = "FireResistance"
+side = "suffix"
+tier_max = 2
+[[goal.at_least_groups.of]]
+group = "ColdResistance"
+side = "suffix"
+tier_max = 2
+
+[risk]
+budget = 6.0
+budget_buckets = 120
+risk_aversion_lambda = 0.25
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 25

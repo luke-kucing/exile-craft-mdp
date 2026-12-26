@@ -1,0 +1,124 @@
+game = "poe2"
+base_item = "Siphoning Wand"
+ilvl = 82
+
+enabled_methods = [
+  "transmute_augment",
+  "greater_transmute_augment",
+  "perfect_transmute_augment",
+  "regal",
+  "greater_regal",
+  "perfect_regal",
+  "homogenising_coronation",
+  "alchemy",
+  "normal_exalt",
+  "greater_exalt",
+  "perfect_exalt",
+  "annul",
+  "normal_chaos",
+  "greater_chaos",
+  "perfect_chaos",
+  "sinistral_dextral_omens",
+  "chaos_whittling",
+  "homogenising_exalt",
+  "fracturing_orb",
+  "desecration",
+  "omen_of_abyssal_echoes",
+  "omen_of_light",
+  "recombinator",
+  "omen_of_recombination",
+  "essence",
+  "crystallisation_omens",
+  "restart_from_base",
+]
+
+essences = [
+  "Perfect Essence of Sorcery",
+]
+
+[[buy_in_bases]]
+name = "Clean Normal ilvl82 Siphoning Wand"
+cost = 0.15
+rarity = "normal"
+initial_mods = []
+
+[[buy_in_bases]]
+name = "Magic +5 Lightning Wand"
+cost = 6.0
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "LightningSpellLevel"
+side = "suffix"
+tier_max = 1
+
+[[buy_in_bases]]
+name = "Magic T1 Spell Dmg Wand"
+cost = 1.8
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "SpellDamage"
+side = "prefix"
+tier_max = 1
+
+[[buy_in_bases]]
+name = "Fractured +5 Lightning Wand"
+cost = 32.0
+rarity = "rare"
+[[buy_in_bases.initial_mods]]
+group = "LightningSpellLevel"
+side = "suffix"
+tier_max = 1
+fractured = true
+
+[[recombinator_donors]]
+name = "Donor +5 Lightning"
+cost = 5.0
+group = "LightningSpellLevel"
+side = "suffix"
+tier_max = 1
+
+[[recombinator_donors]]
+name = "Donor T1 Spell Dmg"
+cost = 1.5
+group = "SpellDamage"
+side = "prefix"
+tier_max = 1
+
+[[recombinator_donors]]
+name = "Donor T1 Extra Lightning"
+cost = 1.5
+group = "GainExtraLightning"
+side = "prefix"
+tier_max = 1
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "LightningSpellLevel"
+side = "suffix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "SpellDamage"
+side = "prefix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "GainExtraLightning"
+side = "prefix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "CastSpeed"
+side = "suffix"
+tier_max = 1
+
+[risk]
+budget = 40.0
+budget_buckets = 120
+risk_aversion_lambda = 0.03
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 10

@@ -1,0 +1,228 @@
+import { useEffect, useState } from "react";
+import {
+  Sparkles,
+  Sliders,
+  TrendingUp,
+  RefreshCw,
+  Layers,
+  Coins,
+} from "lucide-react";
+import { api, isTauriDesktop } from "./api/client";
+import type {
+  BaseItemCatalogEntry,
+  CraftSpec,
+  OverlayStatus,
+  PresetSummary,
+  PriceSnapshot,
+} from "./types";
+import { LiveCompanionTab } from "./components/LiveCompanionTab";
+import { VisualPlannerTab } from "./components/VisualPlannerTab";
+import { ProfitScannerTab } from "./components/ProfitScannerTab";
+import { PricesModal } from "./components/PricesModal";
+
+type TabId = "companion" | "planner" | "scanner";
+
+export function App() {
+  const [tab, setTab] = useState<TabId>("companion");
+  const [presets, setPresets] = useState<PresetSummary[]>([]);
+  const [bases, setBases] = useState<BaseItemCatalogEntry[]>([]);
+  const [prices, setPrices] = useState<PriceSnapshot | null>(null);
+  const [activePresetId, setActivePresetId] = useState<string>("");
+  const [plannerPresetId, setPlannerPresetId] = useState<string | undefined>(undefined);
+  const [customSpec, setCustomSpec] = useState<{
+    title: string;
+    spec: CraftSpec;
+    repoe_dir?: string;
+  } | null>(null);
+
+  const [league, setLeague] = useState("Conquerors of Wraeclast");
+  const [syncing, setSyncing] = useState(false);
+  const [showPrices, setShowPrices] = useState(false);
+  const [overlayStatus, setOverlayStatus] = useState<OverlayStatus | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+
+  useEffect(() => {
+    Promise.all([api.getPresets(), api.getBases(), api.getPrices(), api.getOverlayStatus()])
+      .then(([pList, bList, pr, ov]) => {
+        setPresets(pList);
+        setBases(bList);
+        setPrices(pr);
+        setOverlayStatus(ov);
+        const preferred =
+          pList.find((p) => p.id.includes("gloves_haunted"))?.id ?? pList[0]?.id ?? "";
+        setActivePresetId(preferred);
+        if (preferred) {
+          void api.setActivePreset(preferred);
+        }
+      })
+      .catch((e) => setBootError(e instanceof Error ? e.message : String(e)));
+  }, []);
+
+  const handleSelectPreset = (id: string) => {
+    setActivePresetId(id);
+    void api.setActivePreset(id);
+  };
+
+  const handleSyncPrices = async () => {
+    setSyncing(true);
+    setBootError(null);
+    try {
+      const updated = await api.syncLivePrices({
+        game: "poe2",
+        league,
+        price_source: "auto",
+        force: true,
+      });
+      setPrices(updated);
+    } catch (e) {
+      setBootError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleToggleOverlay = async () => {
+    try {
+      const visible = await api.toggleOverlay();
+      setOverlayStatus((prev) => (prev ? { ...prev, visible } : prev));
+    } catch (e) {
+      setBootError(String(e));
+    }
+  };
+
+  const handleToggleClipboardWatch = async (enabled: boolean) => {
+    const watching = await api.setClipboardWatch(enabled);
+    setOverlayStatus((prev) => (prev ? { ...prev, watching_clipboard: watching } : prev));
+  };
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark" />
+          <div>
+            <div className="brand-title">ExileCraft Studio</div>
+            <div className="brand-sub">
+              PoE2 & PoE1 Exact MDP Optimizer · {isTauriDesktop() ? "Desktop + Overlay" : "Web Mode"}
+            </div>
+          </div>
+        </div>
+
+        <nav className="tabs">
+          <button
+            className={`tab-btn ${tab === "companion" ? "active" : ""}`}
+            onClick={() => setTab("companion")}
+          >
+            <Sparkles size={14} /> Live Companion
+          </button>
+          <button
+            className={`tab-btn ${tab === "planner" ? "active" : ""}`}
+            onClick={() => setTab("planner")}
+          >
+            <Sliders size={14} /> Visual Planner
+          </button>
+          <button
+            className={`tab-btn ${tab === "scanner" ? "active" : ""}`}
+            onClick={() => setTab("scanner")}
+          >
+            <TrendingUp size={14} /> Profit Scanner
+          </button>
+        </nav>
+
+        <div className="rate-bar">
+          {prices && (
+            <button
+              className="rate-pill"
+              style={{ cursor: "pointer", color: "var(--text)" }}
+              onClick={() => setShowPrices(true)}
+              title="Inspect or override currency/omen prices"
+            >
+              <Coins size={14} color="var(--gold)" />
+              <span className="num">
+                1d ={" "}
+                <strong style={{ color: "var(--gold-bright)" }}>
+                  {prices.chaos_per_div ? `${prices.chaos_per_div.toFixed(1)}c` : "?"}
+                </strong>{" "}
+                |{" "}
+                <strong style={{ color: "var(--gold-bright)" }}>
+                  {prices.exalt_per_div ? `${prices.exalt_per_div.toFixed(0)}ex` : "?"}
+                </strong>
+              </span>
+            </button>
+          )}
+
+          <button className="btn btn-sm" disabled={syncing} onClick={handleSyncPrices}>
+            <RefreshCw size={13} />
+            {syncing ? "Syncing..." : "Sync poe.ninja"}
+          </button>
+
+          {isTauriDesktop() && (
+            <button
+              className={`btn btn-sm ${overlayStatus?.visible ? "btn-primary" : ""}`}
+              onClick={handleToggleOverlay}
+              title="Toggle transparent always-on-top PoE2 HUD (Cmd/Ctrl+Shift+D)"
+            >
+              <Layers size={13} />
+              {overlayStatus?.visible ? "Overlay ON" : "Overlay HUD"}
+            </button>
+          )}
+        </div>
+      </header>
+
+      <main className="content">
+        {bootError && <div className="err-box">{bootError}</div>}
+
+        {tab === "companion" && (
+          <LiveCompanionTab
+            presets={presets}
+            activePresetId={activePresetId}
+            onSelectPreset={handleSelectPreset}
+            customSpec={customSpec}
+            prices={prices}
+            clipboardWatch={overlayStatus?.watching_clipboard ?? false}
+            onToggleClipboardWatch={handleToggleClipboardWatch}
+          />
+        )}
+
+        {tab === "planner" && (
+          <VisualPlannerTab
+            presets={presets}
+            bases={bases}
+            prices={prices}
+            initialPresetId={plannerPresetId}
+            onSendToCompanion={(title, spec, repoeDir) => {
+              setCustomSpec({ title, spec, repoe_dir: repoeDir });
+              setTab("companion");
+            }}
+          />
+        )}
+
+        {tab === "scanner" && (
+          <ProfitScannerTab
+            presets={presets}
+            prices={prices}
+            onOpenInPlanner={(presetId) => {
+              setPlannerPresetId(presetId);
+              setTab("planner");
+            }}
+          />
+        )}
+      </main>
+
+      {showPrices && prices && (
+        <PricesModal
+          prices={prices}
+          syncing={syncing}
+          league={league}
+          onLeagueChange={setLeague}
+          onSync={handleSyncPrices}
+          onUpdatePrice={async (k, v) => {
+            const next = await api.updatePrice(k, v);
+            setPrices(next);
+          }}
+          onClose={() => setShowPrices(false)}
+        />
+      )}
+    </div>
+  );
+}

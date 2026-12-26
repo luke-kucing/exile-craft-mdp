@@ -1,0 +1,98 @@
+game = "poe2"
+base_item = "Solar Amulet"
+ilvl = 82
+
+enabled_methods = [
+  "transmute_augment",
+  "greater_transmute_augment",
+  "perfect_transmute_augment",
+  "regal",
+  "greater_regal",
+  "perfect_regal",
+  "alchemy",
+  "normal_exalt",
+  "greater_exalt",
+  "perfect_exalt",
+  "annul",
+  "normal_chaos",
+  "greater_chaos",
+  "perfect_chaos",
+  "sinistral_dextral_omens",
+  "chaos_whittling",
+  "fracturing_orb",
+  "desecration",
+  "omen_of_abyssal_echoes",
+  "omen_of_light",
+  "restart_from_base",
+]
+
+[[buy_in_bases]]
+name = "Clean Normal ilvl82 Solar Amulet"
+cost = 0.10
+rarity = "normal"
+initial_mods = []
+
+[[buy_in_bases]]
+name = "Magic T1 Spirit Solar Amulet"
+cost = 2.0
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "IncreasedSpirit"
+side = "prefix"
+tier_max = 1
+
+[[buy_in_bases]]
+name = "Magic +3 Spell Skills Solar Amulet"
+cost = 5.0
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "SpellSkillLevel"
+side = "suffix"
+tier_max = 1
+
+[[buy_in_bases]]
+name = "Fractured T1 Spirit Solar Amulet"
+cost = 18.0
+rarity = "rare"
+[[buy_in_bases.initial_mods]]
+group = "IncreasedSpirit"
+side = "prefix"
+tier_max = 1
+fractured = true
+
+[[buy_in_bases]]
+name = "Fractured +3 Spell Skills Solar Amulet"
+cost = 35.0
+rarity = "rare"
+[[buy_in_bases.initial_mods]]
+group = "SpellSkillLevel"
+side = "suffix"
+tier_max = 1
+fractured = true
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "IncreasedSpirit"
+side = "prefix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "SpellSkillLevel"
+side = "suffix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "GlobalEnergyShieldPercent"
+side = "prefix"
+tier_max = 1
+
+[risk]
+budget = 40.0
+budget_buckets = 120
+risk_aversion_lambda = 0.03
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 10

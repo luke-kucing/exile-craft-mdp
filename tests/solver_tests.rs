@@ -1,0 +1,1836 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use exile_craft_mdp::data::repoe::{AffixSide, PriceTable, RepoeDataset};
+use exile_craft_mdp::data::spec::{
+    CraftSpec, CraftingMethod, GameMode, GoalSpec, ItemRarity, RiskSpec, TargetClause,
+};
+use exile_craft_mdp::engine::actions::ActionEngine;
+use exile_craft_mdp::engine::clipboard::{
+    abstract_concrete_item, advise_exact_next_action, parse_clipboard_item,
+};
+use exile_craft_mdp::engine::mod_pool::{
+    GREATER_ORB_ILVL_FLOOR, ModPool, PERFECT_ORB_ILVL_FLOOR, RollOutcome,
+};
+use exile_craft_mdp::engine::state::CraftState;
+use exile_craft_mdp::solver::analytics::analyze_policy;
+use exile_craft_mdp::solver::graph::MdpGraph;
+use exile_craft_mdp::solver::policy_iteration::solve_policy_iteration;
+use exile_craft_mdp::solver::profiler::{profile_budget_policy, profile_stationary_policy};
+use exile_craft_mdp::solver::risk::solve_budget_survival;
+
+fn sample_dataset(with_overlay: bool) -> RepoeDataset {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_sample");
+    let overlay = if with_overlay {
+        Some(dir.join("poe2_weights.json"))
+    } else {
+        None
+    };
+    RepoeDataset::load(&dir, overlay.as_deref()).expect("load sample RePoE dataset")
+}
+
+fn sample_prices() -> PriceTable {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/prices_sample.json");
+    PriceTable::load(&p).expect("load sample prices")
+}
+
+/// 1. Verify exact RePoE `spawn_weights` first-match semantics AND community weight overlay override.
+#[test]
+fn test_repoe_spawn_weight_semantics_and_overlay() {
+    let ds_native = sample_dataset(false);
+    let base = ds_native.find_base("Breach Ring").unwrap();
+    let mods_native = ds_native.mods_for_base(base, 82, false);
+    let mana_t1 = mods_native.iter().find(|m| m.id == "IncreasedManaT1").unwrap();
+    assert_eq!(mana_t1.weight, 600);
+    assert_eq!(mana_t1.tier, 1);
+
+    let ds_overlay = sample_dataset(true);
+    let base2 = ds_overlay.find_base("Breach Ring").unwrap();
+    let mods_ov = ds_overlay.mods_for_base(base2, 82, false);
+    let mana_t1_ov = mods_ov.iter().find(|m| m.id == "IncreasedManaT1").unwrap();
+    let rarity_ov = mods_ov
+        .iter()
+        .find(|m| m.id == "IncreasedRarityPrefixT1")
+        .unwrap();
+    assert_eq!(mana_t1_ov.weight, 500, "overlay must override native RePoE weight");
+    assert_eq!(
+        rarity_ov.weight, 1350,
+        "by_tag breach_ring overlay must apply cleanly"
+    );
+}
+
+/// 2. Verify PoE2 Greater (35) and Perfect (50) minimum modifier level floor WITH max-tier fallback!
+#[test]
+fn test_poe2_ilvl_floor_with_max_tier_fallback() {
+    let ds = sample_dataset(false);
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![TargetClause {
+                group: "IncreasedMana".into(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 2,
+                min_required_level: None,
+            }],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::NormalExalt, CraftingMethod::PerfectExalt],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+
+    // Family `ItemFoundRarityIncrease` only has 1 tier at req_ilvl=32 (< Perfect floor 50).
+    // Per PoE2 mechanics, its highest available tier MUST still remain eligible under Perfect Exalt!
+    let rarity_fam = pool
+        .regular_families
+        .iter()
+        .find(|f| f.group == "ItemFoundRarityIncrease")
+        .unwrap();
+    let eligible_perfect = pool.eligible_family_mods(rarity_fam, PERFECT_ORB_ILVL_FLOOR);
+    assert_eq!(
+        eligible_perfect.len(),
+        1,
+        "family topping out below 50 must keep its highest tier under Perfect orb"
+    );
+    assert_eq!(eligible_perfect[0].id, "IncreasedRarityPrefixT1");
+
+    // Family `IncreasedMana` has T3 (24), T2 (55), T1 (75).
+    // Under Greater (35) and Perfect (50), T3 (24) MUST be filtered out, leaving only T1 + T2!
+    let mana_fam = pool
+        .regular_families
+        .iter()
+        .find(|f| f.group == "IncreasedMana")
+        .unwrap();
+    let eligible_greater = pool.eligible_family_mods(mana_fam, GREATER_ORB_ILVL_FLOOR);
+    assert_eq!(eligible_greater.len(), 2);
+    assert!(eligible_greater.iter().all(|m| m.required_level >= 35));
+}
+
+/// 3. Verify exact Policy Iteration against closed-form analytical geometric expected cost!
+///
+/// Setup: 1 target (IncreasedMana <= T2), only Normal Exalt (cost `c_ex`) + RestartFromBase (cost `c_base`)
+/// starting on a 5-mod item with 1 open prefix (`open_p=1, open_s=0`).
+/// From `start`: Exalt hits target with exact prob `p`, or fills last slot (junk) with prob `1-p`.
+/// If junk -> only action is Restart (`c_base`) -> back to `start`.
+/// Exact analytical expected cost:
+///   V(start) = c_ex + (1 - p) * (c_base + V(start))
+///   => V(start) = (c_ex + (1 - p) * c_base) / p
+#[test]
+fn test_exact_analytical_geometric_solution() {
+    let ds = sample_dataset(false);
+    let mut price_map = BTreeMap::new();
+    let c_ex = 0.25;
+    let c_base = 1.50;
+    price_map.insert("exalted_orb".to_string(), c_ex);
+    let prices = PriceTable {
+        unit: "div".into(),
+        exchange_rates: None,
+        prices: price_map,
+    };
+
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![TargetClause {
+                group: "IncreasedMana".into(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 2,
+                min_required_level: None,
+            }],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::NormalExalt, CraftingMethod::RestartFromBase],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    // Start with 2 junk prefixes, 3 junk suffixes (1 open prefix left).
+    let mut start = CraftState::empty();
+    start.open_p = 1;
+    start.open_s = 0;
+
+    let dist = pool.roll_distribution_abstract(&start, None, 0, None, false, false);
+    let p_hit: f64 = dist
+        .iter()
+        .filter_map(|(o, p)| match o {
+            RollOutcome::Target(0) => Some(*p),
+            _ => None,
+        })
+        .sum();
+    assert!(p_hit > 0.0 && p_hit < 1.0);
+
+    let analytical_ev = (c_ex + (1.0 - p_hit) * c_base) / p_hit;
+
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, start, c_base);
+    let graph = MdpGraph::build(&pool, &engine, start);
+    let sol = solve_policy_iteration(&graph).unwrap();
+    let solver_ev = sol.start_cost(&graph);
+
+    assert!(
+        (solver_ev - analytical_ev).abs() < 1e-10,
+        "Policy Iteration EV ({solver_ev}) must match analytical closed-form ({analytical_ev})"
+    );
+}
+
+/// 4. Verify 3-choice Desecration reveal strictly beats blind single-roll Exalt at equal cost!
+#[test]
+fn test_desecration_3_choice_reveal_beats_blind_roll() {
+    let ds = sample_dataset(false);
+    let mut price_map = BTreeMap::new();
+    price_map.insert("exalted_orb".to_string(), 1.0);
+    price_map.insert("abyssal_bone".to_string(), 1.0);
+    price_map.insert("omen_sinistral_necromancy".to_string(), 0.0);
+    let prices = PriceTable {
+        unit: "div".into(),
+        exchange_rates: None,
+        prices: price_map,
+    };
+
+    let base_spec = |methods: Vec<CraftingMethod>| CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![TargetClause {
+                group: "IncreasedMana".into(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 1,
+                min_required_level: None,
+            }],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: methods,
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let mut start = CraftState::empty();
+    start.open_p = 1;
+    start.open_s = 0;
+
+    let spec_ex = base_spec(vec![CraftingMethod::NormalExalt, CraftingMethod::RestartFromBase]);
+    let pool_ex = ModPool::build(&ds, &spec_ex).unwrap();
+    let eng_ex = ActionEngine::new(&ds, &pool_ex, &spec_ex, prices.clone(), start, 2.0);
+    let g_ex = MdpGraph::build(&pool_ex, &eng_ex, start);
+    let ev_ex = solve_policy_iteration(&g_ex).unwrap().start_cost(&g_ex);
+
+    let spec_des = base_spec(vec![CraftingMethod::Desecration, CraftingMethod::RestartFromBase]);
+    let pool_des = ModPool::build(&ds, &spec_des).unwrap();
+    let eng_des = ActionEngine::new(&ds, &pool_des, &spec_des, prices, start, 2.0);
+    let g_des = MdpGraph::build(&pool_des, &eng_des, start);
+    let ev_des = solve_policy_iteration(&g_des).unwrap().start_cost(&g_des);
+
+    assert!(
+        ev_des < ev_ex,
+        "3-choice Desecration EV ({ev_des:.3}) must strictly beat blind Exalt EV ({ev_ex:.3}) at equal cost"
+    );
+}
+
+/// 5. End-to-end PoE2 Breach Ring craft: verify Policy Iteration matches Monte Carlo mean,
+///    and Budget Survival DP matches or beats Risk-Neutral on P(cost <= budget).
+#[test]
+fn test_poe2_end_to_end_and_monte_carlo_consistency() {
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/poe2_breach_ring.toml");
+    let spec = CraftSpec::load(&spec_path).unwrap();
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let start = CraftState::empty();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, start, 0.05);
+    let graph = MdpGraph::build(&pool, &engine, start);
+    let sol = solve_policy_iteration(&graph).unwrap();
+
+    let exact_ev = sol.start_cost(&graph);
+    assert!(exact_ev.is_finite() && exact_ev > 0.0);
+
+    let prof = profile_stationary_policy(
+        &graph,
+        &sol.policy,
+        &sol.values,
+        15_000,
+        Some(4.0),
+        12345,
+    );
+    let se = prof.std_dev / (prof.rollouts as f64).sqrt();
+    assert!(
+        (prof.mean - exact_ev).abs() < 4.0 * se + 0.05,
+        "Monte Carlo mean ({:.4}) must match exact Policy Iteration EV ({:.4}), SE={:.4}",
+        prof.mean,
+        exact_ev,
+        se
+    );
+
+    // Budget Survival DP at tight budget 4.0 div
+    let b_sol = solve_budget_survival(&graph, 4.0, 120);
+    let b_prof = profile_budget_policy(&graph, &b_sol, 10_000, 12345);
+    let p_rn = prof.prob_within_budget.unwrap();
+    let p_bd = b_prof.prob_within_budget.unwrap();
+    assert!(
+        p_bd + 0.02 >= p_rn,
+        "Budget survival policy ({:.3}) should match or beat risk-neutral ({:.3}) within tight budget",
+        p_bd,
+        p_rn
+    );
+}
+
+/// 6. End-to-end PoE1 Amethyst Ring craft (Metamods, Scour, Essence, Veiled Orb).
+#[test]
+fn test_poe1_end_to_end_repoe_craft() {
+    let ds = sample_dataset(false);
+    let prices = sample_prices();
+    let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/poe1_amethyst_ring.toml");
+    let spec = CraftSpec::load(&spec_path).unwrap();
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let start = pool
+        .state_from_initial_mods(&spec.buy_in_bases[1].initial_mods, false, false)
+        .unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, start, 2.5);
+    let graph = MdpGraph::build(&pool, &engine, start);
+    let sol = solve_policy_iteration(&graph).unwrap();
+    assert!(sol.start_cost(&graph).is_finite() && sol.start_cost(&graph) > 0.0);
+}
+
+/// 7. Verify Live Clipboard Advisor identifies the exact Whittling target (`req_ilvl` trap!).
+#[test]
+fn test_clipboard_advisor_exact_whittling_target() {
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/poe2_breach_ring.toml");
+    let spec = CraftSpec::load(&spec_path).unwrap();
+    let pool = ModPool::build(&ds, &spec).unwrap();
+
+    // Pasted item has T1 Mana (req_ilvl 75), T1 Cast Speed (req_ilvl 72), and Accuracy T2 (req_ilvl 12).
+    // Whittling MUST highlight `AccuracyPrefixT2 (req_ilvl=12)` as the doomed mod!
+    let clip = "\
+Item Class: Rings
+Rarity: Rare
+Breach Ring
+--------
+Item Level: 82
+--------
+IncreasedManaT1
+CastSpeedT1
+AccuracyPrefixT2
+";
+    let item = parse_clipboard_item(clip, &pool).unwrap();
+    assert_eq!(item.mods.len(), 3);
+
+    let start = CraftState::empty();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, start, 0.05);
+    let graph = MdpGraph::build(&pool, &engine, start);
+    let sol = solve_policy_iteration(&graph).unwrap();
+
+    let advice = advise_exact_next_action(&item, &pool, &engine, &graph, &sol.values);
+    let whittle = advice
+        .iter()
+        .find(|a| a.action_name.contains("Whittling"))
+        .expect("Whittling action should be evaluated");
+    assert!(
+        whittle.notes.contains("AccuracyPrefixT2 (req_ilvl=12)"),
+        "expected Whittling to target AccuracyPrefixT2 (req_ilvl=12), got: {}",
+        whittle.notes
+    );
+}
+
+/// 8. Verify Normal -> Magic -> Rare pipeline enforces legality (Normal cannot Exalt; Transmute -> Magic -> Regal -> Rare).
+#[test]
+fn test_normal_magic_rare_pipeline_legality() {
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "IncreasedMana".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "CastSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::TransmuteAugment,
+            CraftingMethod::PerfectTransmuteAugment,
+            CraftingMethod::Regal,
+            CraftingMethod::HomogenisingCoronation,
+            CraftingMethod::NormalExalt,
+            CraftingMethod::RestartFromBase,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let start = CraftState::empty_normal();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, start, 0.05);
+
+    // Normal item must NOT allow Exalted Orb directly; must offer Transmutation!
+    let normal_acts = engine.actions_from(&pool, start);
+    assert!(
+        !normal_acts.iter().any(|a| a.name.contains("Exalted")),
+        "Normal item must not allow Exalted Orb"
+    );
+    assert!(
+        normal_acts.iter().any(|a| a.name.contains("Transmutation")),
+        "Normal item must allow Transmutation"
+    );
+
+    let graph = MdpGraph::build(&pool, &engine, start);
+    let sol = solve_policy_iteration(&graph).unwrap();
+    assert!(sol.start_cost(&graph).is_finite() && sol.start_cost(&graph) > 0.0);
+    assert_eq!(graph.states[graph.start_id].rarity, ItemRarity::Normal);
+}
+
+/// 9. Verify `Omen of Abyssal Echoes` (reroll) + `Omen of Light` (safe undo of Desecrated mod)
+///    strictly improve expected cost over plain Desecration when finishing the final slot!
+#[test]
+fn test_abyssal_echoes_and_omen_of_light_improvement() {
+    let ds = sample_dataset(false);
+    let mut price_map = BTreeMap::new();
+    price_map.insert("abyssal_bone".into(), 0.20);
+    price_map.insert("omen_sinistral_necromancy".into(), 0.0);
+    price_map.insert("omen_of_abyssal_echoes".into(), 0.10);
+    price_map.insert("omen_of_light".into(), 0.50);
+    price_map.insert("orb_of_annulment".into(), 0.08);
+    let prices = PriceTable {
+        unit: "div".into(),
+        exchange_rates: None,
+        prices: price_map,
+    };
+
+    let make_spec = |methods: Vec<CraftingMethod>| CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![TargetClause {
+                group: "IncreasedMana".into(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 1,
+                min_required_level: None,
+            }],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: methods,
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let mut start = CraftState::empty_rare();
+    start.open_p = 1;
+    start.open_s = 0;
+
+    // Expensive base (10 div) so bricking hurts -> Omen of Light + Abyssal Echoes shine!
+    let spec_plain = make_spec(vec![CraftingMethod::Desecration, CraftingMethod::RestartFromBase]);
+    let pool_plain = ModPool::build(&ds, &spec_plain).unwrap();
+    let eng_plain = ActionEngine::new(&ds, &pool_plain, &spec_plain, prices.clone(), start, 10.0);
+    let g_plain = MdpGraph::build(&pool_plain, &eng_plain, start);
+    let ev_plain = solve_policy_iteration(&g_plain).unwrap().start_cost(&g_plain);
+
+    let spec_full = make_spec(vec![
+        CraftingMethod::Desecration,
+        CraftingMethod::OmenOfAbyssalEchoes,
+        CraftingMethod::OmenOfLight,
+        CraftingMethod::Annul,
+        CraftingMethod::RestartFromBase,
+    ]);
+    let pool_full = ModPool::build(&ds, &spec_full).unwrap();
+    let eng_full = ActionEngine::new(&ds, &pool_full, &spec_full, prices, start, 10.0);
+    let g_full = MdpGraph::build(&pool_full, &eng_full, start);
+    let sol_full = solve_policy_iteration(&g_full).unwrap();
+    let ev_full = sol_full.start_cost(&g_full);
+
+    assert!(
+        ev_full < ev_plain,
+        "Abyssal Echoes + Omen of Light EV ({ev_full:.3}) must strictly beat plain Desecration ({ev_plain:.3})"
+    );
+
+    // Also verify exact graph analytics occupancy identity: sum_s mu[s]*cost[s] == V*(start)!
+    let analytics = analyze_policy(&g_full, &sol_full, &pool_full);
+    assert!(
+        (analytics.total_attributed_cost - ev_full).abs() < 1e-4,
+        "exact analytics attributed cost ({:.6}) must equal Policy Iteration V* ({:.6})",
+        analytics.total_attributed_cost,
+        ev_full
+    );
+}
+
+/// 10. Regression guard: PoE2 Perfect Essences MUST be illegal on Normal/Magic items,
+///     MUST always remove 1 random non-fractured mod on Rare items, and Dextral Crystallisation
+///     MUST protect prefixes 100% while removing only a suffix!
+#[test]
+fn test_perfect_essence_requires_rare_and_always_removes_mod() {
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "IncreasedMana".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "CastSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::Essence,
+            CraftingMethod::CrystallisationOmens,
+        ],
+        essences: vec!["Perfect Essence of Sorcery".into()],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_normal(), 0.05);
+
+    // 1. Illegal on Normal
+    assert!(
+        engine.actions_from(&pool, CraftState::empty_normal()).is_empty(),
+        "Perfect Essence must NOT be usable on Normal items"
+    );
+
+    // 2. Illegal on Magic
+    let mut magic = CraftState::empty_normal();
+    magic.rarity = ItemRarity::Magic;
+    magic.target_mask = 1 << 0; // T1 Mana prefix
+    magic.open_p = 2;
+    assert!(
+        engine.actions_from(&pool, magic).is_empty(),
+        "Perfect Essence must NOT be usable on Magic items"
+    );
+
+    // 3. On a 2-mod Rare (T1 Mana prefix + 1 junk suffix), bare Perfect Essence of Sorcery
+    //    MUST remove 1 mod (50% removes T1 Mana, 50% removes junk suffix -> always 2 mods total!).
+    let mut rare = CraftState::empty_rare();
+    rare.target_mask = 1 << 0; // T1 Mana prefix
+    rare.open_p = 2;
+    rare.open_s = 2; // 1 junk suffix
+    let acts = engine.actions_from(&pool, rare);
+
+    let bare = acts
+        .iter()
+        .find(|a| a.name == "Perfect Essence of Sorcery")
+        .expect("bare Perfect Essence should exist on Rare item");
+    if let exile_craft_mdp::engine::actions::TransitionKind::Standard(edges) = &bare.kind {
+        assert_eq!(edges.len(), 2, "bare Perfect Essence must split 50/50 between removing prefix vs suffix");
+        for (ns, p) in edges {
+            assert_eq!(ns.total_mods(), 2, "Perfect Essence must remove 1 and add 1 (net 0 mod change)");
+            assert!((p - 0.5).abs() < 1e-9);
+        }
+    } else {
+        panic!("expected standard transition");
+    }
+
+    // 4. With Dextral Crystallisation, MUST remove ONLY the junk suffix -> 100% keeps T1 Mana + adds Cast Speed!
+    let dex = acts
+        .iter()
+        .find(|a| a.name == "Perfect Essence of Sorcery + Dextral Crystallisation")
+        .expect("Dextral Crystallisation variant should exist");
+    if let exile_craft_mdp::engine::actions::TransitionKind::Standard(edges) = &dex.kind {
+        assert_eq!(edges.len(), 1);
+        let (ns, p) = edges[0];
+        assert!((p - 1.0).abs() < 1e-9);
+        assert_eq!(ns.target_mask, 0b11, "Dextral Crystallisation must protect T1 Mana prefix 100%");
+        assert_eq!(ns.total_mods(), 2);
+    } else {
+        panic!("expected standard transition");
+    }
+}
+
+/// 11. Regression guard: PoE2 1.0.0 Fracturing Orb MUST require at least 4 fracturable
+///     (non-Desecrated) modifiers and NEVER fracture a Desecrated modifier (pre-1.0 1/3 trick removed).
+#[test]
+fn test_poe2_1_0_fracturing_orb_excludes_desecrated_and_requires_4_fracturable() {
+    use exile_craft_mdp::engine::state::DesecratedSlot;
+
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "IncreasedMana".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "CastSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::Desecration, CraftingMethod::FracturingOrb],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_rare(), 0.05);
+
+    // Case A: 3-mod Rare (T1 Mana + 2 junk suffixes) -> NO Fracturing Orb and NO 1/3 Bone trick!
+    let mut s3 = CraftState::empty_rare();
+    s3.target_mask = 1 << 0;
+    s3.open_p = 2;
+    s3.open_s = 1;
+    let acts3 = engine.actions_from(&pool, s3);
+    assert!(
+        !acts3.iter().any(|a| a.name.contains("Fracturing")),
+        "3-mod Rare must NOT allow Fracturing Orb or legacy 1/3 Bone trick in PoE2 1.0.0"
+    );
+
+    // Case B: 4-mod Rare where 1 mod is Desecrated (only 3 fracturable!) -> STILL illegal!
+    let mut s3_plus_des = s3;
+    s3_plus_des.open_s = 0;
+    s3_plus_des.desecrated = DesecratedSlot::JunkSuffix { is_low_ilvl: false };
+    let acts_des = engine.actions_from(&pool, s3_plus_des);
+    assert!(
+        !acts_des.iter().any(|a| a.name.contains("Fracturing")),
+        "3 fracturable + 1 Desecrated mod must NOT qualify for Fracturing Orb in PoE2 1.0.0"
+    );
+
+    // Case C: 4 fracturable + 1 Desecrated (5 total: T1 Mana [Desecrated] + 2 junk P + 2 junk S?
+    // Put T1 Mana as normal, 1 junk P, 2 junk S, + 1 Desecrated junk S -> 4 fracturable mods!)
+    let mut s4_plus_des = CraftState::empty_rare();
+    s4_plus_des.target_mask = 1 << 0; // T1 Mana (fracturable)
+    s4_plus_des.open_p = 1; // +1 junk prefix (fracturable)
+    s4_plus_des.open_s = 0; // 3 junk suffixes, 1 of which is Desecrated -> 2 fracturable + 1 desecrated
+    s4_plus_des.desecrated = DesecratedSlot::JunkSuffix { is_low_ilvl: false };
+    assert_eq!(s4_plus_des.total_mods(), 5);
+    assert_eq!(s4_plus_des.fracturable_mods(), 4);
+
+    let acts5 = engine.actions_from(&pool, s4_plus_des);
+    let frac = acts5
+        .iter()
+        .find(|a| a.name == "Fracturing Orb")
+        .expect("4 fracturable + 1 Desecrated must allow Fracturing Orb");
+    if let exile_craft_mdp::engine::actions::TransitionKind::Standard(edges) = &frac.kind {
+        let p_hit_target: f64 = edges
+            .iter()
+            .filter(|(ns, _)| ns.fractured.has_target(0))
+            .map(|(_, p)| *p)
+            .sum();
+        assert!(
+            (p_hit_target - 0.25).abs() < 1e-9,
+            "expected exact 1/4 fracture chance across the 4 fracturable mods, got {p_hit_target}"
+        );
+    } else {
+        panic!("expected standard transition");
+    }
+}
+
+/// 12. Verify live price parsers (poe.ninja PoE1, poe.ninja PoE2 exchange, poe2scout) and Divine normalization.
+#[test]
+fn test_sync_price_parsers_and_divine_normalization() {
+    use exile_craft_mdp::data::sync::{
+        normalize_prices_to_divines, parse_poe1_ninja_currency, parse_poe2_ninja_exchange,
+        parse_poe2_scout_payload,
+    };
+
+    // PoE1 poe.ninja currencyoverview
+    let poe1_json = r#"{
+        "lines": [
+            { "currencyTypeName": "Divine Orb", "chaosEquivalent": 150.0 },
+            { "currencyTypeName": "Exalted Orb", "chaosEquivalent": 15.0 },
+            { "currencyTypeName": "Orb of Annulment", "chaosEquivalent": 12.0 }
+        ]
+    }"#;
+    let raw1 = parse_poe1_ninja_currency(poe1_json).unwrap();
+    let table1 = normalize_prices_to_divines(&raw1, GameMode::Poe1);
+    assert!((table1.get("exalted_orb").unwrap() - 0.10).abs() < 1e-9);
+    assert!((table1.get("orb_of_annulment").unwrap() - 0.08).abs() < 1e-9);
+    assert!((table1.get("metamod_lock").unwrap() - 2.0).abs() < 1e-9);
+
+    // PoE2 poe.ninja exchange overview (items + lines)
+    let poe2_ninja_json = r#"{
+        "items": [
+            { "id": "divine", "name": "Divine Orb" },
+            { "id": "omen-light", "name": "Omen of Light" },
+            { "id": "omen-sin-cryst", "name": "Omen of Sinistral Crystallisation" },
+            { "id": "rib", "name": "Preserved Rib" },
+            { "id": "ess-sorc", "name": "Perfect Essence of Sorcery" }
+        ],
+        "lines": [
+            { "id": "divine", "primaryValue": 100.0 },
+            { "id": "omen-light", "primaryValue": 240.0 },
+            { "id": "omen-sin-cryst", "primaryValue": 55.0 },
+            { "id": "rib", "primaryValue": 20.0 },
+            { "id": "ess-sorc", "primaryValue": 150.0 }
+        ]
+    }"#;
+    let raw2 = parse_poe2_ninja_exchange(poe2_ninja_json).unwrap();
+    let table2 = normalize_prices_to_divines(&raw2, GameMode::Poe2);
+    assert!((table2.get("omen_of_light").unwrap() - 2.40).abs() < 1e-9);
+    assert!((table2.get("omen_sinistral_crystallisation").unwrap() - 0.55).abs() < 1e-9);
+    assert!((table2.get("abyssal_bone").unwrap() - 0.20).abs() < 1e-9);
+    assert!((table2.get("Perfect Essence of Sorcery").unwrap() - 1.50).abs() < 1e-9);
+
+    // poe2scout JSON array
+    let scout_json = r#"[
+        { "text": "Divine Orb", "currentPrice": 200.0 },
+        { "text": "Omen of Whittling", "currentPrice": 350.0 },
+        { "text": "Fracturing Orb", "currentPrice": 500.0 }
+    ]"#;
+    let raw3 = parse_poe2_scout_payload(scout_json).unwrap();
+    let table3 = normalize_prices_to_divines(&raw3, GameMode::Poe2);
+    assert!((table3.get("omen_of_whittling").unwrap() - 1.75).abs() < 1e-9);
+    assert!((table3.get("fracturing_orb").unwrap() - 2.50).abs() < 1e-9);
+}
+
+/// 13. Verify PoE2 Recombinator accepts cluttered items carrying 1 target mod, strips unselected junk on success,
+///     and `Omen of Recombination` applies exact Lucky odds `1 - (1 - p)^2`.
+#[test]
+fn test_recombinator_strips_junk_and_lucky_odds() {
+    use exile_craft_mdp::data::spec::RecombinatorDonor;
+
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![RecombinatorDonor {
+            name: "Donor T1 Cast Speed".into(),
+            cost: 1.0,
+            group: "CastSpeed".into(),
+            side: Some(AffixSide::Suffix),
+            tier_max: 1,
+            base_success_prob_override: Some(0.40),
+        }],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "IncreasedMana".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "CastSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::Recombinator,
+            CraftingMethod::OmenOfRecombination,
+            CraftingMethod::RestartFromBase,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let restart = CraftState::empty_normal();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, restart, 0.10);
+
+    // Cluttered 4-mod Rare carrying T1 Mana + 3 junk mods!
+    let mut cluttered = CraftState::empty_rare();
+    cluttered.target_mask = 1 << 0;
+    cluttered.open_p = 1; // 1 target + 1 junk prefix
+    cluttered.open_s = 1; // 2 junk suffixes
+
+    let acts = engine.actions_from(&pool, cluttered);
+    let lucky = acts
+        .iter()
+        .find(|a| a.name.contains("Omen of Recomb"))
+        .expect("cluttered 1-target Rare must allow Recombinator + Omen of Recombination");
+
+    if let exile_craft_mdp::engine::actions::TransitionKind::Standard(edges) = &lucky.kind {
+        let (win_state, win_p) = edges
+            .iter()
+            .find(|(s, _)| s.target_mask == 0b11)
+            .expect("should have winning 2-target state");
+        // Lucky odds for base p = 0.40 -> 1 - 0.6^2 = 0.64!
+        assert!((win_p - 0.64).abs() < 1e-9, "expected Lucky prob 0.64, got {win_p}");
+        assert_eq!(win_state.total_mods(), 2, "Recombinator must strip all unselected junk mods");
+        assert_eq!(win_state.rarity, ItemRarity::Magic, "1P+1S clean recomb result is Magic");
+    } else {
+        panic!("expected standard transition");
+    }
+}
+
+/// 14. Regression guard: PoE2 1.0.0 Bloodvial (Conquerors of Wraeclast) is STRICTLY suffix-only,
+///     requires an unfractured Rare with a junk suffix, NEVER rolls regular item suffixes, and
+///     draws ONLY from the exclusive Bloodforged fractured suffix pool (min mod level 65)!
+#[test]
+fn test_bloodvial_1_0_marks_junk_suffix_and_fractures_ilvl65() {
+    use exile_craft_mdp::engine::actions::TransitionKind;
+
+    // Part A: Base with NO bloodforged mods (Breach Ring sample) MUST NOT falsely roll regular suffixes!
+    let ds_ring = sample_dataset(true);
+    let prices = sample_prices();
+    let ring_spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "IncreasedMana".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "CastSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::BloodvialReforge],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+    let ring_pool = ModPool::build(&ds_ring, &ring_spec).unwrap();
+    let ring_eng = ActionEngine::new(&ds_ring, &ring_pool, &ring_spec, prices.clone(), CraftState::empty_rare(), 0.05);
+    let mut ring_with_junk_s = CraftState::empty_rare();
+    ring_with_junk_s.target_mask = 1 << 0;
+    ring_with_junk_s.open_p = 2;
+    ring_with_junk_s.open_s = 2;
+    assert!(
+        ring_eng.actions_from(&ring_pool, ring_with_junk_s).is_empty(),
+        "Bloodvial must NOT roll regular item suffixes when no Bloodforged pool exists"
+    );
+
+    // Part B: Heavy Trap with exclusive 1.0.0 Bloodforged suffix pool (Bloodvial of Komaki)
+    let trap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_trap");
+    let ds_trap = RepoeDataset::load(&trap_dir, None).expect("load trap dataset");
+    let trap_spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Heavy Trap".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "LocalPhysicalDamagePercent".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "BloodforgedImpaleExtract".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::BloodvialReforge],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds_trap, &trap_spec).unwrap();
+    let engine = ActionEngine::new(&ds_trap, &pool, &trap_spec, prices, CraftState::empty_rare(), 0.25);
+
+    // 0 suffixes -> Bloodvial NOT available (suffix-only!)
+    let mut no_suffix = CraftState::empty_rare();
+    no_suffix.target_mask = 1 << 0;
+    no_suffix.open_p = 2;
+    assert!(
+        engine.actions_from(&pool, no_suffix).is_empty(),
+        "Bloodvial must be suffix-only and require a junk suffix to mark"
+    );
+
+    // 1 prefix + 1 junk suffix -> Step 1: Apply Bloodvial of Komaki (unrevealed Bloodmark on suffix)
+    let mut with_junk_s = no_suffix;
+    with_junk_s.open_s = 2;
+    let acts = engine.actions_from(&pool, with_junk_s);
+    let vial = acts
+        .iter()
+        .find(|a| a.name.contains("Apply Bloodvial of Komaki"))
+        .expect("Trap weapon base must select Apply Bloodvial of Komaki");
+
+    let marked = match &vial.kind {
+        TransitionKind::Standard(edges) => {
+            assert_eq!(edges.len(), 1);
+            assert!(edges[0].0.has_bloodmark);
+            assert!(!edges[0].0.has_any_fractured());
+            edges[0].0
+        }
+        _ => panic!("expected standard transition"),
+    };
+
+    // Step 2: Take Bloodmarked item to Varric's Reforging Bench -> Fractured Bloodforged suffix!
+    let bench_acts = engine.actions_from(&pool, marked);
+    let bench = bench_acts
+        .iter()
+        .find(|a| a.name.contains("Reforging Bench"))
+        .expect("Bloodmarked item must offer Varric's Reforging Bench");
+
+    if let TransitionKind::Standard(edges) = &bench.kind {
+        let mut p_bf_impale = 0.0;
+        for (ns, p) in edges {
+            assert_ne!(ns.target_mask & 1, 0, "Bloodvial must never touch prefixes");
+            assert_eq!(ns.total_mods(), 2, "Bloodvial replaces 1 suffix with 1 fractured Bloodforged suffix");
+            assert!(!ns.has_bloodmark, "Reforging Bench must clear unrevealed bloodmark");
+            assert!(
+                ns.fractured.has_target(1) || ns.fractured.junk_s == 1,
+                "Bloodvial must always produce a fractured suffix"
+            );
+            if ns.fractured.has_target(1) {
+                p_bf_impale += p;
+            }
+        }
+        // In data/repoe_trap/mods.json: BloodforgedImpaleExtract weight 1000 / 10000 = exact 0.10!
+        assert!(
+            (p_bf_impale - 0.10).abs() < 1e-9,
+            "Bloodvial must draw exclusively from Bloodforged pool (expected 0.10, got {p_bf_impale})"
+        );
+    } else {
+        panic!("expected standard transition");
+    }
+
+    // Already fractured -> Bloodvial MUST be blocked (one-time reforge / unfractured only!)
+    let mut already_frac = with_junk_s;
+    already_frac.fractured.mark_target(0);
+    assert!(
+        engine.actions_from(&pool, already_frac).is_empty(),
+        "Bloodvial must be blocked on already-fractured items"
+    );
+}
+
+/// 15. Regression guard: PoE2 0.5+/1.0 Single Crafted Modifier Cap!
+///     Applying a Greater Essence (e.g. Greater Essence of Abrasion) marks the item as having
+///     1 Crafted Modifier and MUST block any second Essence (e.g. Perfect Essence of Battle),
+///     even if the crafted mod is later fractured — until the crafted mod is actually removed!
+#[test]
+fn test_poe2_1_0_single_crafted_modifier_limit() {
+    use exile_craft_mdp::engine::actions::TransitionKind;
+    use exile_craft_mdp::engine::state::CraftedSlot;
+
+    let trap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_trap");
+    let ds = RepoeDataset::load(&trap_dir, None).expect("load trap dataset");
+    let mut price_map = BTreeMap::new();
+    price_map.insert("Greater Essence of Abrasion".into(), 0.05);
+    price_map.insert("Perfect Essence of Battle".into(), 0.60);
+    price_map.insert("orb_of_annulment".into(), 0.05);
+    let prices = PriceTable {
+        unit: "div".into(),
+        exchange_rates: None,
+        prices: price_map,
+    };
+
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Heavy Trap".into(),
+        ilvl: 80,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "LocalPhysicalDamagePercent".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 4,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "LocalAddedPhysicalDamage".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "TrapSkillLevel".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 3,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::Essence, CraftingMethod::Annul],
+        essences: vec![
+            "Greater Essence of Abrasion".into(),
+            "Perfect Essence of Battle".into(),
+        ],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_normal(), 0.03);
+
+    // Step 1: Magic Heavy Trap with T4 %Phys (target 0) + 1 junk suffix
+    let mut magic = CraftState::empty_normal();
+    magic.rarity = ItemRarity::Magic;
+    magic.target_mask = 1 << 0;
+    magic.open_p = 2;
+    magic.open_s = 2;
+
+    let m_acts = engine.actions_from(&pool, magic);
+    let abrasion = m_acts
+        .iter()
+        .find(|a| a.name.contains("Greater Essence of Abrasion"))
+        .expect("Magic item without crafted mod must allow Greater Essence of Abrasion");
+
+    let after_abrasion = match &abrasion.kind {
+        TransitionKind::Standard(edges) => edges[0].0,
+        _ => panic!("expected standard transition"),
+    };
+    assert_eq!(after_abrasion.rarity, ItemRarity::Rare);
+    assert_eq!(
+        after_abrasion.crafted,
+        CraftedSlot::Target(1),
+        "Greater Essence of Abrasion must mark Flat Phys (target 1) as the single Crafted Modifier"
+    );
+
+    // Step 2: Fill suffixes to 3/3 -> Perfect Essence of Battle MUST BE BLOCKED because item already has a Crafted mod!
+    let mut rare_3s = after_abrasion;
+    rare_3s.open_s = 0;
+    let r_acts = engine.actions_from(&pool, rare_3s);
+    assert!(
+        !r_acts.iter().any(|a| a.name.contains("Battle")),
+        "Perfect Essence of Battle MUST be blocked when item already has a Crafted Modifier!"
+    );
+
+    // Step 3: Even if the Crafted mod is fractured, Battle MUST STILL be blocked!
+    let mut rare_frac_crafted = rare_3s;
+    rare_frac_crafted.fractured.mark_target(1);
+    let f_acts = engine.actions_from(&pool, rare_frac_crafted);
+    assert!(
+        !f_acts.iter().any(|a| a.name.contains("Battle")),
+        "Fracturing a Crafted Modifier keeps the crafted tag — second Essence must remain blocked!"
+    );
+
+    // Step 4: Annuling the unfractured Crafted mod clears `crafted` and re-enables Perfect Essence of Battle!
+    let annul = r_acts
+        .iter()
+        .find(|a| a.name == "Orb of Annulment")
+        .expect("Annul should be available");
+    let after_annul_crafted = match &annul.kind {
+        TransitionKind::Standard(edges) => edges
+            .iter()
+            .find(|(s, _)| (s.target_mask & (1 << 1)) == 0)
+            .expect("Annul must have branch removing target 1")
+            .0,
+        _ => panic!("expected standard transition"),
+    };
+    assert_eq!(
+        after_annul_crafted.crafted,
+        CraftedSlot::None,
+        "Removing the Crafted mod via Annul must free up the Crafted Modifier slot"
+    );
+    let reopened = engine.actions_from(&pool, after_annul_crafted);
+    assert!(
+        reopened.iter().any(|a| a.name == "Perfect Essence of Battle"),
+        "Once Crafted mod is removed, Perfect Essence of Battle must become legal again!"
+    );
+}
+
+/// 16. Regression guard: Verify PoE2 1.0.0 standalone Sinistral/Dextral Erasure (without Whittling),
+///     6-mod Rare Desecration swap, and PoE2 Orb of Alchemy on Magic items!
+#[test]
+fn test_poe2_1_0_standalone_erasure_6mod_desecrate_and_magic_alchemy() {
+    let ds = sample_dataset(true);
+    let prices = sample_prices();
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "IncreasedMana".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "CastSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        // Deliberately WITHOUT ChaosWhittling to verify standalone Erasure!
+        enabled_methods: vec![
+            CraftingMethod::Alchemy,
+            CraftingMethod::NormalChaos,
+            CraftingMethod::SinistralDextralOmens,
+            CraftingMethod::Desecration,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_normal(), 0.05);
+
+    // 1. Orb of Alchemy on Magic item -> upgrades & rerolls to 4-mod Rare!
+    let mut magic = CraftState::empty_normal();
+    magic.rarity = ItemRarity::Magic;
+    magic.open_p = 2; // 1 junk prefix
+    let m_acts = engine.actions_from(&pool, magic);
+    assert!(
+        m_acts.iter().any(|a| a.name.contains("Orb of Alchemy")),
+        "PoE2 must allow Orb of Alchemy on Magic items"
+    );
+
+    // 2. Full 6-mod Rare (T1 Mana + 2 junk P + 3 junk S):
+    //    - MUST offer standalone Chaos + Dextral Erasure (without Whittling!)
+    //    - MUST offer 6-mod Desecration swap (removes 1 mod and reveals on freed side!)
+    let mut full6 = CraftState::empty_rare();
+    full6.target_mask = 1 << 0;
+    full6.open_p = 0;
+    full6.open_s = 0;
+    let r_acts = engine.actions_from(&pool, full6);
+    assert!(
+        r_acts.iter().any(|a| a.name == "Chaos Orb + Dextral Erasure"),
+        "Standalone Chaos + Dextral Erasure must work without Omen of Whittling"
+    );
+    assert!(
+        r_acts.iter().any(|a| a.name.contains("Desecrate 6-mod")),
+        "Full 6-mod Rare without Desecrated mod must allow 6-mod Desecration swap"
+    );
+}
+
+/// 17. Regression guard: PoE2 1.0.0 Forgemark-Desecrate & Bloodmark-Desecrate loops!
+///     Applying a Forgemark or Bloodvial over a bad Desecrated mod strips the Desecrated tag
+///     immediately, re-enabling a fresh Desecration without spending Omen of Light — and allows
+///     leaving the Bloodmark unrevealed while fracturing/crafting other slots!
+#[test]
+fn test_poe2_1_0_forgemark_and_bloodmark_desecrate_loop() {
+    use exile_craft_mdp::engine::actions::TransitionKind;
+    use exile_craft_mdp::engine::state::DesecratedSlot;
+
+    let trap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_trap");
+    let ds = RepoeDataset::load(&trap_dir, None).expect("load trap dataset");
+    let prices = sample_prices();
+
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Heavy Trap".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "LocalPhysicalDamagePercent".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "BloodforgedImpaleExtract".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::Desecration,
+            CraftingMethod::PerfectForgemark,
+            CraftingMethod::BloodvialReforge,
+            CraftingMethod::FracturingOrb,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_rare(), 0.25);
+
+    // State: 1 target Prefix + 1 open Prefix + 2 Suffixes (1 of which is a BAD Desecrated Suffix!)
+    let mut bad_desec = CraftState::empty_rare();
+    bad_desec.target_mask = 1 << 0;
+    bad_desec.open_p = 1; // 1 target + 1 junk prefix
+    bad_desec.open_s = 1; // 2 junk suffixes (1 is Desecrated)
+    bad_desec.desecrated = DesecratedSlot::JunkSuffix { is_low_ilvl: false };
+
+    let acts = engine.actions_from(&pool, bad_desec);
+    // Cannot Desecrate again while Desecrated mod is still present!
+    assert!(
+        !acts.iter().any(|a| a.name.starts_with("Desecrate")),
+        "Cannot Desecrate while an existing Desecrated mod is present"
+    );
+
+    // A. Forgemark over bad Desecrated Suffix -> strips Desecrated tag -> unlocks fresh Desecrate!
+    let fmark_desec = acts
+        .iter()
+        .find(|a| a.name.contains("Forgemark") && a.name.contains("over Desecrated Suffix"))
+        .expect("Must allow applying Forgemark over bad Desecrated Suffix");
+    let after_fmark = match &fmark_desec.kind {
+        TransitionKind::Standard(edges) => edges[0].0,
+        _ => panic!("expected standard transition"),
+    };
+    assert!(!after_fmark.has_desecrated(), "Forgemark over Desecrated mod must strip Desecrated tag");
+    assert_eq!(after_fmark.forgemark_s, 1);
+    let loop_acts = engine.actions_from(&pool, after_fmark);
+    assert!(
+        loop_acts.iter().any(|a| a.name.starts_with("Desecrate")),
+        "After Forgemarking bad Desecrated mod, fresh Desecration must be unlocked!"
+    );
+
+    // B. Bloodvial over bad Desecrated Suffix -> strips Desecrated tag -> unlocks fresh Desecrate
+    //    AND can leave Bloodmark unrevealed while crafting/fracturing other slots!
+    let bmark_desec = acts
+        .iter()
+        .find(|a| a.name.contains("Bloodvial of Komaki over Desecrated Suffix"))
+        .expect("Must allow applying Bloodvial over bad Desecrated Suffix");
+    let after_bmark = match &bmark_desec.kind {
+        TransitionKind::Standard(edges) => edges[0].0,
+        _ => panic!("expected standard transition"),
+    };
+    assert!(!after_bmark.has_desecrated());
+    assert!(after_bmark.has_bloodmark);
+    // Unrevealed Bloodmark does NOT count as fracturable (4 total mods -> only 3 fracturable -> no Fracturing Orb)
+    assert_eq!(after_bmark.fracturable_mods(), 3);
+    let bmark_acts = engine.actions_from(&pool, after_bmark);
+    assert!(
+        bmark_acts.iter().any(|a| a.name.starts_with("Desecrate")),
+        "Bloodmark-Desecrate loop must re-enable Desecration!"
+    );
+    assert!(
+        !bmark_acts.iter().any(|a| a.name == "Fracturing Orb"),
+        "Unrevealed Bloodmark must not count toward 4 fracturable mods"
+    );
+}
+
+/// 18. Regression guard: Stacking multiple Forgemarks + 1 Bloodmark -> Varric's Reforging Bench
+///     simultaneously fractures all marked slots, and leaving a mod Bloodforged/Fractured
+///     makes it 100% immune to Annul / Chaos / Perfect Essence!
+#[test]
+fn test_poe2_1_0_multi_forgemark_reforge_and_bloodforged_protection() {
+    use exile_craft_mdp::engine::actions::TransitionKind;
+
+    let trap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_trap");
+    let ds = RepoeDataset::load(&trap_dir, None).expect("load trap dataset");
+    let prices = sample_prices();
+
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Heavy Trap".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "LocalPhysicalDamagePercent".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "TrapSkillLevel".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 3,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "BloodforgedImpaleExtract".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::PerfectForgemark,
+            CraftingMethod::BloodvialReforge,
+            CraftingMethod::Annul,
+            CraftingMethod::SinistralDextralOmens,
+            CraftingMethod::Essence,
+        ],
+        essences: vec!["Perfect Essence of Battle".into()],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_rare(), 0.25);
+
+    // 5-mod Rare: 1 Target Prefix (%Phys) + 2 junk Prefixes + 2 junk Suffixes ->
+    // Stack 1 Perfect Forgemark (Prefix) + 1 Bloodmark (Suffix) before Reforging Bench!
+    let mut st = CraftState::empty_rare();
+    st.target_mask = 1 << 0;
+    st.open_p = 0; // 1 target + 2 junk prefixes
+    st.open_s = 1; // 2 junk suffixes
+
+    let acts1 = engine.actions_from(&pool, st);
+    let fm_p = acts1
+        .iter()
+        .find(|a| a.name.contains("Perfect Forgemark") && a.name.contains("(Prefix)"))
+        .expect("must allow Perfect Forgemark on junk prefix");
+    let st_fm = match &fm_p.kind {
+        TransitionKind::Standard(edges) => edges[0].0,
+        _ => panic!("expected standard"),
+    };
+    assert_eq!(st_fm.forgemark_p, 1);
+    assert_eq!(st_fm.mark_tier, 3);
+
+    let acts2 = engine.actions_from(&pool, st_fm);
+    let bm_s = acts2
+        .iter()
+        .find(|a| a.name.contains("Apply Bloodvial of Komaki (Bloodmark Suffix)"))
+        .expect("must allow stacking Bloodmark alongside Forgemark before Reforging");
+    let st_both = match &bm_s.kind {
+        TransitionKind::Standard(edges) => edges[0].0,
+        _ => panic!("expected standard"),
+    };
+    assert_eq!(st_both.forgemark_p, 1);
+    assert!(st_both.has_bloodmark);
+
+    // Hit Varric's Reforging Bench -> BOTH marks simultaneously become permanently Fractured!
+    let acts3 = engine.actions_from(&pool, st_both);
+    let bench = acts3
+        .iter()
+        .find(|a| a.name.contains("Reforging Bench"))
+        .expect("must offer Reforging Bench");
+    let reforged_win = match &bench.kind {
+        TransitionKind::Standard(edges) => {
+            assert!(
+                edges.iter().all(|(ns, _)| ns.fractured.total() == 2 && !ns.has_unrevealed_marks()),
+                "Reforging 1 Forgemark + 1 Bloodmark must simultaneously fracture BOTH slots!"
+            );
+            edges
+                .iter()
+                .find(|(ns, _)| ns.fractured.has_target(2))
+                .expect("must have branch hitting fractured BloodforgedImpaleExtract")
+                .0
+        }
+        _ => panic!("expected standard"),
+    };
+
+    // Once Bloodforged (fractured), NO new Forgemarks/Bloodmarks are allowed,
+    // AND Dextral Annulment / Perfect Essence of Battle CANNOT remove the Bloodforged suffix!
+    let post_acts = engine.actions_from(&pool, reforged_win);
+    assert!(
+        !post_acts.iter().any(|a| a.name.contains("Apply ")),
+        "One-shot rule: cannot apply new Forgemarks or Bloodvials once item is fractured"
+    );
+    let dex_annul = post_acts
+        .iter()
+        .find(|a| a.name == "Orb of Annulment + Dextral")
+        .expect("Dextral Annulment should still exist for the remaining unfractured junk suffix");
+    if let TransitionKind::Standard(edges) = &dex_annul.kind {
+        assert_eq!(edges.len(), 1, "Only the 1 unfractured suffix can be hit -> 100% deterministic!");
+        assert!(
+            edges[0].0.fractured.has_target(2) && (edges[0].0.target_mask & (1 << 2)) != 0,
+            "Bloodforged (Fractured) suffix MUST be 100% immune to Annulment!"
+        );
+    } else {
+        panic!("expected standard");
+    }
+}
+
+/// 19. Regression guard: PoE2 1.0.0 Alloys (Celestial Alloy) share the 1-Crafted-Modifier cap
+///     with Essences + work with Crystallisation Omens, and Resistance Fluxes swap resistances cleanly!
+#[test]
+fn test_poe2_1_0_alloy_and_resistance_flux() {
+    use exile_craft_mdp::engine::actions::TransitionKind;
+
+    // Part A: Celestial Alloy on Heavy Trap (Crystallisation + 1-Crafted-Mod Cap)
+    let trap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_trap");
+    let ds_trap = RepoeDataset::load(&trap_dir, None).expect("load trap dataset");
+    let prices = sample_prices();
+    let trap_spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Heavy Trap".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "LocalPhysicalDamagePercent".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "LocalCriticalStrikeChance".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "TrapSkillLevel".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 3,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::Essence, CraftingMethod::CrystallisationOmens],
+        essences: vec!["Celestial Alloy".into(), "Perfect Essence of Battle".into()],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+    let pool_t = ModPool::build(&ds_trap, &trap_spec).unwrap();
+    let eng_t = ActionEngine::new(&ds_trap, &pool_t, &trap_spec, prices.clone(), CraftState::empty_rare(), 0.25);
+
+    let mut st = CraftState::empty_rare();
+    st.target_mask = 1 << 0; // %Phys
+    st.open_p = 2;
+    st.open_s = 2; // 1 junk suffix
+    let acts = eng_t.actions_from(&pool_t, st);
+    let alloy = acts
+        .iter()
+        .find(|a| a.name == "Celestial Alloy + Dextral Crystallisation")
+        .expect("Celestial Alloy must work with Dextral Crystallisation Omen");
+    let after_alloy = match &alloy.kind {
+        TransitionKind::Standard(edges) => edges[0].0,
+        _ => panic!("expected standard"),
+    };
+    assert!(after_alloy.has_crafted(), "Celestial Alloy must consume the 1 Crafted Modifier slot");
+    assert!(
+        !eng_t
+            .actions_from(&pool_t, after_alloy)
+            .iter()
+            .any(|a| a.name.contains("Battle")),
+        "Celestial Alloy shares the 1-Crafted-Modifier cap and must block Perfect Essence of Battle"
+    );
+
+    // Part B: Blazing Flux swaps ColdResistance -> FireResistance (no duplicates!)
+    let ds_ring = sample_dataset(true);
+    let ring_spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![TargetClause {
+                group: "FireResistance".into(),
+                side: Some(AffixSide::Suffix),
+                tier_max: 2,
+                min_required_level: None,
+            }],
+            at_least_groups: vec![exile_craft_mdp::data::spec::AtLeastGroup {
+                k: 1,
+                of: vec![
+                    TargetClause {
+                        group: "FireResistance".into(),
+                        side: Some(AffixSide::Suffix),
+                        tier_max: 2,
+                        min_required_level: None,
+                    },
+                    TargetClause {
+                        group: "ColdResistance".into(),
+                        side: Some(AffixSide::Suffix),
+                        tier_max: 2,
+                        min_required_level: None,
+                    },
+                ],
+            }],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::ResistanceFlux],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+    let pool_r = ModPool::build(&ds_ring, &ring_spec).unwrap();
+    let eng_r = ActionEngine::new(&ds_ring, &pool_r, &ring_spec, prices, CraftState::empty_rare(), 0.05);
+
+    let mut has_cold = CraftState::empty_rare();
+    has_cold.target_mask = 1 << 1; // ColdResistance hit (index 1), FireResistance (index 0) not hit
+    has_cold.open_s = 2;
+    let flux_acts = eng_r.actions_from(&pool_r, has_cold);
+    let blazing = flux_acts
+        .iter()
+        .find(|a| a.name.contains("Blazing Flux"))
+        .expect("Blazing Flux must convert ColdResistance -> FireResistance");
+    if let TransitionKind::Standard(edges) = &blazing.kind {
+        assert_eq!(edges[0].0.target_mask, 1 << 0, "ColdResistance must cleanly convert into FireResistance");
+    } else {
+        panic!("expected standard");
+    }
+}
+
+/// 20. Regression guard: `mods_for_base` MUST compute global T1..Tn tier ranks BEFORE filtering
+///     out mods whose `required_level > ilvl` (so ilvl 80 Heavy Trap never promotes T5 -> T4!).
+#[test]
+fn test_sub_82_ilvl_preserves_true_tier_numbers() {
+    let trap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_trap");
+    let ds = RepoeDataset::load(&trap_dir, None).expect("load trap dataset");
+    let base = ds.find_base("Heavy Trap").expect("find Heavy Trap");
+    let mods_80 = ds.mods_for_base(base, 80, true);
+
+    assert!(
+        !mods_80.iter().any(|m| m.id == "PhysPctT1"),
+        "ilvl 80 base cannot roll ilvl 82 PhysPctT1"
+    );
+    let t2 = mods_80.iter().find(|m| m.id == "PhysPctT2").expect("PhysPctT2 present");
+    let t4 = mods_80.iter().find(|m| m.id == "PhysPctT4").expect("PhysPctT4 present");
+    let t5 = mods_80.iter().find(|m| m.id == "PhysPctT5").expect("PhysPctT5 present");
+    assert_eq!(t2.tier, 2, "PhysPctT2 must remain Tier 2 on ilvl 80 base");
+    assert_eq!(t4.tier, 4, "PhysPctT4 must remain Tier 4 on ilvl 80 base");
+    assert_eq!(t5.tier, 5, "PhysPctT5 must remain Tier 5 (never shifted up to T4!)");
+}
+
+/// 21. Regression guard: Cross-side mutually exclusive mod groups (`AilmentEffect` shared between
+///     Katla's `AilmentMagnitude` Prefix and `of Ulaman` Desecrated Suffix) must block each other!
+#[test]
+fn test_cross_side_mutually_exclusive_mod_groups() {
+    let gloves_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_gloves");
+    let ds = RepoeDataset::load(&gloves_dir, None).expect("load gloves dataset");
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Sirenscale Gloves (Katla's Gloom)".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "AilmentMagnitude".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "AilmentEffect".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![CraftingMethod::Desecration],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let pool = ModPool::build(&ds, &spec).expect("build gloves pool");
+
+    // When target 0 (Katla Prefix AilmentMagnitude, group AilmentEffect) is already present,
+    // Suffix Well of Souls reveals MUST block `of Ulaman` (target 1, group AilmentEffect)!
+    let mut has_katla_ailment = CraftState::empty_rare();
+    has_katla_ailment.target_mask = 1 << 0;
+    has_katla_ailment.open_p = 2;
+    let draws = pool.reveal_3_distribution_abstract(&has_katla_ailment, AffixSide::Suffix, false, false);
+    let can_hit_ulaman = draws.iter().any(|(_, opts)| {
+        opts.iter().any(|o| matches!(o, exile_craft_mdp::engine::mod_pool::RollOutcome::Target(1)))
+    });
+    assert!(
+        !can_hit_ulaman,
+        "of Ulaman (Suffix, AilmentEffect) must be blocked when Katla AilmentMagnitude (Prefix, AilmentEffect) is present!"
+    );
+}
+
+/// 22. Regression guard: PoE2 1.0.0 base Forgemark ilvl<=64 cap, `incurable_hide` naming,
+///     and `AncientDesecration` (floor 40) support!
+#[test]
+fn test_forgemark_ilvl64_cap_incurable_hide_and_ancient_bone() {
+    let gloves_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_gloves");
+    let ds = RepoeDataset::load(&gloves_dir, None).expect("load gloves dataset");
+    let live_prices_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/prices_1_0_live.json");
+    let prices = PriceTable::load(&live_prices_path).expect("load live 1.0 prices");
+
+    // A. Base Forgemark (Scarlet Hide) MUST be blocked on ilvl 82, allowed on ilvl 64!
+    let make_spec = |ilvl: u32| CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Sirenscale Gloves (Katla's Gloom)".into(),
+        ilvl,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![TargetClause {
+                group: "IgniteMagnitude".into(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 2,
+                min_required_level: None,
+            }],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::Forgemark,
+            CraftingMethod::GreaterForgemark,
+            CraftingMethod::Desecration,
+            CraftingMethod::AncientDesecration,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+    };
+
+    let mut st = CraftState::empty_rare();
+    st.open_p = 2; // 1 junk prefix
+
+    let spec82 = make_spec(82);
+    let pool82 = ModPool::build(&ds, &spec82).unwrap();
+    let eng82 = ActionEngine::new(&ds, &pool82, &spec82, prices.clone(), CraftState::empty_rare(), 0.40);
+    let acts82 = eng82.actions_from(&pool82, st);
+    assert!(
+        !acts82.iter().any(|a| a.name == "Apply Forgemark (Prefix)"),
+        "Base tier-1 Forgemark (Scarlet Hide, max ilvl 64) must NOT be offered on ilvl 82 gloves!"
+    );
+    let greater_fm = acts82
+        .iter()
+        .find(|a| a.name.contains("Greater Forgemark"))
+        .expect("Greater Forgemark (Incurable Hide) must be offered on ilvl 82 gloves");
+    assert!(
+        (greater_fm.cost - 0.42).abs() < 1e-6,
+        "Greater Armour Forgemark must use `incurable_hide` live price (0.42div), got {}",
+        greater_fm.cost
+    );
+    assert!(
+        acts82.iter().any(|a| a.name.starts_with("Ancient Desecrate")),
+        "AncientDesecration (Ancient Rib, floor 40) must be offered when enabled!"
+    );
+
+    let spec64 = make_spec(64);
+    let pool64 = ModPool::build(&ds, &spec64).unwrap();
+    let eng64 = ActionEngine::new(&ds, &pool64, &spec64, prices, CraftState::empty_rare(), 0.10);
+    let acts64 = eng64.actions_from(&pool64, st);
+    assert!(
+        acts64.iter().any(|a| a.name == "Apply Forgemark (Prefix)"),
+        "Base tier-1 Forgemark (Scarlet Hide) MUST be legal on ilvl <= 64 gloves!"
+    );
+}
+
+/// 23. Regression guard: Production `Ctrl+C` clipboard parser & `next` advisor —
+///     real PoE2 stat lines + tier matching, Corrupted blocking, Magic rarity, Rare name isolation,
+///     (desecrated) support, and full Chaos/Desecration/Whittling+GreaterChaos lookahead!
+#[test]
+fn test_real_poe2_clipboard_parser_and_next_advisor() {
+    let gloves_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/repoe_gloves");
+    let ds = RepoeDataset::load(&gloves_dir, None).expect("load gloves dataset");
+    let live_prices_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/prices_1_0_live.json");
+    let prices = PriceTable::load(&live_prices_path).expect("load live 1.0 prices");
+    let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/poe2_gloves_haunted_katla.toml");
+    let spec = CraftSpec::load(&spec_path).expect("load haunted katla spec");
+    let pool = ModPool::build(&ds, &spec).unwrap();
+
+    // A. Real PoE2 Ctrl+C paste with split rune line, Rare name trap ("Hale Grip of Skill"),
+    //    Fractured Haunted, T1 Ignite Mag, Desecrated Ulaman, T2 Int!
+    let real_paste = r#"
+Item Class: Gloves
+Rarity: Rare
+Hale Grip of Skill
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 88 (augmented)
+--------
+Item Level: 81
+--------
+Katla's Gloom (rune)
+--------
+Inflict Haunted for 6 seconds on Blinding an enemy (fractured)
+45% increased Ignite Magnitude
+18% increased Magnitude of Ailments you inflict (desecrated)
++15 to Intelligence
++85 to maximum Life
++40% to Cold Resistance
+"#;
+    let parsed = parse_clipboard_item(real_paste, &pool).expect("parse real PoE2 gloves paste");
+    assert_eq!(parsed.rarity, ItemRarity::Rare);
+    assert_eq!(parsed.ilvl, 81);
+    assert!(!parsed.corrupted);
+    assert!(
+        !parsed.mods.iter().any(|m| m.primary_group == "IncreasedAttackSpeed"),
+        "Header Rare name 'Hale Grip of Skill' must NOT false-match 'of Skill'!"
+    );
+    let haunted = parsed.mods.iter().find(|m| m.mod_id == "BloodforgedHaunted").expect("parsed Haunted");
+    assert!(haunted.fractured);
+    let ignite = parsed.mods.iter().find(|m| m.mod_id == "KatlaIgniteMagT1").expect("parsed T1 Ignite Mag (45%)");
+    assert_eq!(ignite.tier, 1);
+    let ulaman = parsed.mods.iter().find(|m| m.mod_id == "DesecratedUlamanAilmentMag").expect("parsed Ulaman suffix");
+    assert!(ulaman.desecrated);
+    let int_mod = parsed.mods.iter().find(|m| m.primary_group == "Intelligence").expect("parsed Int");
+    assert_eq!(int_mod.tier, 2, "+15 Int must resolve to T2 (8-24), NOT T1 (25-33)!");
+
+    // B. Corrupted item MUST be blocked (never advise Exalt/Chaos/Annul)!
+    let corrupted_paste = format!("{real_paste}\n--------\nCorrupted\n");
+    let corr_item = parse_clipboard_item(&corrupted_paste, &pool).unwrap();
+    assert!(corr_item.corrupted);
+    let restart_st = pool.state_from_buy_in_base(&spec.buy_in_bases[0], &spec, true, false).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices.clone(), restart_st, 2.0);
+    let abs = abstract_concrete_item(&corr_item, &pool, true, false);
+    let graph = MdpGraph::build(&pool, &engine, abs);
+    let sol = solve_policy_iteration(&graph).unwrap();
+    let corr_advice = advise_exact_next_action(&corr_item, &pool, &engine, &graph, &sol.values);
+    assert!(
+        corr_advice[0].action_name.contains("BLOCKED") && corr_advice[0].action_name.contains("Corrupted"),
+        "Corrupted items must be blocked first, got: {:?}",
+        corr_advice
+    );
+
+    // C. Rare 3P/3S non-corrupted gloves with T1 Ignite + Haunted must offer Chaos / Greater Chaos / Whittling + Greater Chaos!
+    let rare_3p3s = r#"
+Item Class: Gloves
+Rarity: Rare
+Sirenscale Gloves
+--------
+Item Level: 81
+--------
+Inflict Haunted for 6 seconds on Blinding an enemy (fractured)
+45% increased Ignite Magnitude
++30 to maximum Life
++25 to maximum Mana
++15 to Intelligence
++40% to Cold Resistance
+"#;
+    let item_3p3s = parse_clipboard_item(rare_3p3s, &pool).unwrap();
+    let abs3 = abstract_concrete_item(&item_3p3s, &pool, true, false);
+    let g3 = MdpGraph::build(&pool, &engine, abs3);
+    let s3 = solve_policy_iteration(&g3).unwrap();
+    let adv3 = advise_exact_next_action(&item_3p3s, &pool, &engine, &g3, &s3.values);
+    assert!(
+        adv3.iter().any(|a| a.action_name == "Chaos Orb")
+            && adv3.iter().any(|a| a.action_name == "Greater Chaos Orb")
+            && adv3.iter().any(|a| a.action_name == "Greater Chaos Orb + Omen of Whittling")
+            && adv3.iter().any(|a| a.action_name.contains("Desecrate 6-mod")),
+        "next advisor must evaluate Chaos, Greater Chaos, Greater Chaos + Whittling, and 6-mod Desecration!"
+    );
+}
+
+/// 24. Regression guard: Live `poe.ninja` PoE2 1.0.0 price normalization computes ex/c/div
+///     exchange rates and maps Forgemarks, Ancient Bones, Fluxes, Bloodvials, and Alloys!
+#[test]
+fn test_poe2_1_0_live_price_sync_rates_and_items() {
+    use std::collections::HashMap;
+    use exile_craft_mdp::data::sync::normalize_prices_to_divines;
+
+    let mut raw = HashMap::new();
+    raw.insert("Divine Orb".to_string(), 280.0);
+    raw.insert("Chaos Orb".to_string(), 10.0);
+    raw.insert("Exalted Orb".to_string(), 1.0);
+    raw.insert("Incurable Hide".to_string(), 117.6);
+    raw.insert("Undying Hide".to_string(), 1596.0);
+    raw.insert("Ancient Rib".to_string(), 588.0);
+    raw.insert("Blazing Flux".to_string(), 22.4);
+    raw.insert("Celestial Alloy".to_string(), 154.0);
+    raw.insert("Katla's Gloom".to_string(), 106.4);
+
+    let table = normalize_prices_to_divines(&raw, GameMode::Poe2);
+    let rates = table.exchange_rates.as_ref().expect("exchange_rates populated");
+    assert!((rates.exalt_per_div.unwrap() - 280.0).abs() < 0.01);
+    assert!((rates.chaos_per_div.unwrap() - 28.0).abs() < 0.01);
+    assert!((rates.exalt_per_chaos.unwrap() - 10.0).abs() < 0.01);
+    assert!((table.get("incurable_hide").unwrap() - 0.42).abs() < 1e-3);
+    assert!((table.get("undying_hide").unwrap() - 5.70).abs() < 1e-3);
+    assert!((table.get("ancient_rib").unwrap() - 2.10).abs() < 1e-3);
+    assert!((table.get("blazing_flux").unwrap() - 0.08).abs() < 1e-3);
+    assert!((table.get("Celestial Alloy").unwrap() - 0.55).abs() < 1e-3);
+    assert!((table.get("katlas_gloom").unwrap() - 0.38).abs() < 1e-3);
+
+    let fmt = table.format_multi_currency(10.0);
+    assert!(fmt.contains("10.00div") && fmt.contains("280c") && fmt.contains("2800ex"), "got: {fmt}");
+}

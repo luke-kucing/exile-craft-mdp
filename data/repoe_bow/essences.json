@@ -1,0 +1,20 @@
+{
+  "Perfect Essence of Abrasion": {
+    "name": "Perfect Essence of Abrasion",
+    "tier": 4,
+    "is_poe2_targeted": true,
+    "mods": {
+      "Bow": "EssenceFlatPhys",
+      "bow": "EssenceFlatPhys"
+    }
+  },
+  "Perfect Essence of Haste": {
+    "name": "Perfect Essence of Haste",
+    "tier": 4,
+    "is_poe2_targeted": true,
+    "mods": {
+      "Bow": "EssenceAttackSpeed",
+      "bow": "EssenceAttackSpeed"
+    }
+  }
+}

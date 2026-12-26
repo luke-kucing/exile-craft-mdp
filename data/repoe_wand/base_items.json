@@ -1,0 +1,8 @@
+{
+  "Metadata/Items/Weapons/OneHandWeapons/Wands/SiphoningWand": {
+    "domain": "item",
+    "item_class": "Wand",
+    "name": "Siphoning Wand",
+    "tags": ["wand", "one_hand_weapon", "weapon", "default"]
+  }
+}

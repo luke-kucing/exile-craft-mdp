@@ -1,0 +1,16 @@
+{
+  "source": "Prohibited Library / PoE2DB sample ring weight overlay",
+  "global_weights": {
+    "IncreasedManaT1": 500,
+    "IncreasedManaT2": 850,
+    "CastSpeedT1": 550,
+    "FireResistanceT1": 900,
+    "ColdResistanceT1": 900
+  },
+  "by_tag": {
+    "breach_ring": {
+      "IncreasedManaT1": 500,
+      "IncreasedRarityPrefixT1": 1350
+    }
+  }
+}

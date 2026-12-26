@@ -1,0 +1,452 @@
+{
+  "IncreasedManaT1": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["IncreasedMana"],
+    "implicit_tags": ["resource", "mana"],
+    "is_essence_only": false,
+    "name": "Zaffre",
+    "required_level": 75,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 600 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_maximum_mana", "min": 140, "max": 175 }]
+  },
+  "IncreasedManaT2": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["IncreasedMana"],
+    "implicit_tags": ["resource", "mana"],
+    "is_essence_only": false,
+    "name": "Cobalt",
+    "required_level": 55,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 900 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_maximum_mana", "min": 110, "max": 139 }]
+  },
+  "IncreasedManaT3": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["IncreasedMana"],
+    "implicit_tags": ["resource", "mana"],
+    "is_essence_only": false,
+    "name": "Azure",
+    "required_level": 24,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1500 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_maximum_mana", "min": 50, "max": 75 }]
+  },
+  "IncreasedLifeT1": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["IncreasedLife"],
+    "implicit_tags": ["resource", "life"],
+    "is_essence_only": false,
+    "name": "Virile",
+    "required_level": 73,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 800 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_maximum_life", "min": 100, "max": 119 }]
+  },
+  "IncreasedLifeT2": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["IncreasedLife"],
+    "implicit_tags": ["resource", "life"],
+    "is_essence_only": false,
+    "name": "Athletes",
+    "required_level": 54,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1000 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_maximum_life", "min": 80, "max": 99 }]
+  },
+  "IncreasedLifeT3": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["IncreasedLife"],
+    "implicit_tags": ["resource", "life"],
+    "is_essence_only": false,
+    "name": "Stout",
+    "required_level": 18,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1600 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_maximum_life", "min": 35, "max": 50 }]
+  },
+  "AddedPhysicalDamageT1": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["AddedPhysicalDamage"],
+    "implicit_tags": ["damage", "physical", "attack"],
+    "is_essence_only": false,
+    "name": "Flaring",
+    "required_level": 68,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 700 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "attack_minimum_added_physical_damage", "min": 12, "max": 20 }]
+  },
+  "AddedPhysicalDamageT2": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["AddedPhysicalDamage"],
+    "implicit_tags": ["damage", "physical", "attack"],
+    "is_essence_only": false,
+    "name": "Tempered",
+    "required_level": 28,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1500 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "attack_minimum_added_physical_damage", "min": 5, "max": 10 }]
+  },
+  "IncreasedRarityPrefixT1": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["ItemFoundRarityIncrease"],
+    "implicit_tags": ["drop"],
+    "is_essence_only": false,
+    "name": "Dragons",
+    "required_level": 32,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1200 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_item_found_rarity_+%", "min": 18, "max": 25 }]
+  },
+  "AccuracyPrefixT1": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["IncreasedAccuracy"],
+    "implicit_tags": ["attack"],
+    "is_essence_only": false,
+    "name": "OfTheEagle",
+    "required_level": 60,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1000 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "accuracy_rating", "min": 250, "max": 350 }]
+  },
+  "AccuracyPrefixT2": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["IncreasedAccuracy"],
+    "implicit_tags": ["attack"],
+    "is_essence_only": false,
+    "name": "Sharp",
+    "required_level": 12,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 2200 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "accuracy_rating", "min": 40, "max": 90 }]
+  },
+  "CastSpeedT1": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["CastSpeed"],
+    "implicit_tags": ["caster", "speed"],
+    "is_essence_only": false,
+    "name": "of Expertise",
+    "required_level": 72,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 600 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_cast_speed_+%", "min": 13, "max": 16 }]
+  },
+  "CastSpeedT2": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["CastSpeed"],
+    "implicit_tags": ["caster", "speed"],
+    "is_essence_only": false,
+    "name": "of Legerdemain",
+    "required_level": 48,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 900 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_cast_speed_+%", "min": 9, "max": 12 }]
+  },
+  "CastSpeedT3": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["CastSpeed"],
+    "implicit_tags": ["caster", "speed"],
+    "is_essence_only": false,
+    "name": "of Talent",
+    "required_level": 16,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1400 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_cast_speed_+%", "min": 5, "max": 8 }]
+  },
+  "FireResistanceT1": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["FireResistance"],
+    "implicit_tags": ["elemental", "fire", "resistance"],
+    "is_essence_only": false,
+    "name": "of Tzteosh",
+    "required_level": 74,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 900 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_fire_damage_resistance_%", "min": 41, "max": 45 }]
+  },
+  "FireResistanceT2": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["FireResistance"],
+    "implicit_tags": ["elemental", "fire", "resistance"],
+    "is_essence_only": false,
+    "name": "of the Magma",
+    "required_level": 56,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1100 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_fire_damage_resistance_%", "min": 36, "max": 40 }]
+  },
+  "FireResistanceT3": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["FireResistance"],
+    "implicit_tags": ["elemental", "fire", "resistance"],
+    "is_essence_only": false,
+    "name": "of the Furnace",
+    "required_level": 20,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1800 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_fire_damage_resistance_%", "min": 18, "max": 25 }]
+  },
+  "ColdResistanceT1": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["ColdResistance"],
+    "implicit_tags": ["elemental", "cold", "resistance"],
+    "is_essence_only": false,
+    "name": "of Haast",
+    "required_level": 74,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 900 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_cold_damage_resistance_%", "min": 41, "max": 45 }]
+  },
+  "ColdResistanceT2": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["ColdResistance"],
+    "implicit_tags": ["elemental", "cold", "resistance"],
+    "is_essence_only": false,
+    "name": "of the Ice",
+    "required_level": 56,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1100 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_cold_damage_resistance_%", "min": 36, "max": 40 }]
+  },
+  "ColdResistanceT3": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["ColdResistance"],
+    "implicit_tags": ["elemental", "cold", "resistance"],
+    "is_essence_only": false,
+    "name": "of the Yeti",
+    "required_level": 20,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1800 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_cold_damage_resistance_%", "min": 18, "max": 25 }]
+  },
+  "LightRadiusSuffixT1": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["LightRadius"],
+    "implicit_tags": [],
+    "is_essence_only": false,
+    "name": "of Radiance",
+    "required_level": 15,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 2000 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "light_radius_+%", "min": 10, "max": 15 }]
+  },
+  "LifeRegenSuffixT1": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["LifeRegeneration"],
+    "implicit_tags": ["life"],
+    "is_essence_only": false,
+    "name": "of the Troll",
+    "required_level": 64,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 1200 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_life_regeneration_rate_per_minute", "min": 1200, "max": 1800 }]
+  },
+  "LifeRegenSuffixT2": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["LifeRegeneration"],
+    "implicit_tags": ["life"],
+    "is_essence_only": false,
+    "name": "of the Lizard",
+    "required_level": 14,
+    "spawn_weights": [
+      { "tag": "ring", "weight": 2400 },
+      { "tag": "default", "weight": 0 }
+    ],
+    "stats": [{ "id": "base_life_regeneration_rate_per_minute", "min": 200, "max": 400 }]
+  },
+  "EssenceCastSpeed": {
+    "domain": "item",
+    "generation_type": "suffix",
+    "groups": ["CastSpeed"],
+    "implicit_tags": ["caster", "speed"],
+    "is_essence_only": true,
+    "name": "of the Essence",
+    "required_level": 72,
+    "tier": 1,
+    "spawn_weights": [],
+    "stats": [{ "id": "base_cast_speed_+%", "min": 15, "max": 16 }]
+  },
+  "EssenceMana": {
+    "domain": "item",
+    "generation_type": "prefix",
+    "groups": ["IncreasedMana"],
+    "implicit_tags": ["resource", "mana"],
+    "is_essence_only": true,
+    "name": "Essence of the Mind",
+    "required_level": 75,
+    "tier": 1,
+    "spawn_weights": [],
+    "stats": [{ "id": "base_maximum_mana", "min": 150, "max": 175 }]
+  },
+  "DesecratedMana": {
+    "domain": "desecrated",
+    "generation_type": "prefix",
+    "groups": ["IncreasedMana"],
+    "implicit_tags": ["resource", "mana"],
+    "is_essence_only": false,
+    "is_desecrated": true,
+    "name": "Abyssal Mana",
+    "required_level": 75,
+    "tier": 1,
+    "spawn_weights": [{ "tag": "ring", "weight": 1000 }],
+    "stats": [{ "id": "base_maximum_mana", "min": 145, "max": 175 }]
+  },
+  "DesecratedLife": {
+    "domain": "desecrated",
+    "generation_type": "prefix",
+    "groups": ["IncreasedLife"],
+    "implicit_tags": ["resource", "life"],
+    "is_essence_only": false,
+    "is_desecrated": true,
+    "name": "Abyssal Life",
+    "required_level": 73,
+    "tier": 1,
+    "spawn_weights": [{ "tag": "ring", "weight": 1000 }],
+    "stats": [{ "id": "base_maximum_life", "min": 105, "max": 120 }]
+  },
+  "DesecratedMinionDmg": {
+    "domain": "desecrated",
+    "generation_type": "prefix",
+    "groups": ["MinionDamage"],
+    "implicit_tags": ["minion"],
+    "is_essence_only": false,
+    "is_desecrated": true,
+    "name": "Abyssal Minion",
+    "required_level": 68,
+    "tier": 1,
+    "spawn_weights": [{ "tag": "ring", "weight": 1200 }],
+    "stats": [{ "id": "minion_damage_+%", "min": 20, "max": 30 }]
+  },
+  "DesecratedElemDmg": {
+    "domain": "desecrated",
+    "generation_type": "prefix",
+    "groups": ["WeaponElementalDamage"],
+    "implicit_tags": ["elemental", "attack"],
+    "is_essence_only": false,
+    "is_desecrated": true,
+    "name": "Abyssal Elemental",
+    "required_level": 68,
+    "tier": 1,
+    "spawn_weights": [{ "tag": "ring", "weight": 1200 }],
+    "stats": [{ "id": "attack_elemental_damage_+%", "min": 25, "max": 35 }]
+  },
+  "DesecratedCastSpeed": {
+    "domain": "desecrated",
+    "generation_type": "suffix",
+    "groups": ["CastSpeed"],
+    "implicit_tags": ["caster", "speed"],
+    "is_essence_only": false,
+    "is_desecrated": true,
+    "name": "of the Abyssal Mind",
+    "required_level": 72,
+    "tier": 1,
+    "spawn_weights": [{ "tag": "ring", "weight": 900 }],
+    "stats": [{ "id": "base_cast_speed_+%", "min": 14, "max": 16 }]
+  },
+  "DesecratedFireRes": {
+    "domain": "desecrated",
+    "generation_type": "suffix",
+    "groups": ["FireResistance"],
+    "implicit_tags": ["elemental", "fire", "resistance"],
+    "is_essence_only": false,
+    "is_desecrated": true,
+    "name": "of the Abyssal Flame",
+    "required_level": 74,
+    "tier": 1,
+    "spawn_weights": [{ "tag": "ring", "weight": 1000 }],
+    "stats": [{ "id": "base_fire_damage_resistance_%", "min": 42, "max": 45 }]
+  },
+  "DesecratedColdRes": {
+    "domain": "desecrated",
+    "generation_type": "suffix",
+    "groups": ["ColdResistance"],
+    "implicit_tags": ["elemental", "cold", "resistance"],
+    "is_essence_only": false,
+    "is_desecrated": true,
+    "name": "of the Abyssal Frost",
+    "required_level": 74,
+    "tier": 1,
+    "spawn_weights": [{ "tag": "ring", "weight": 1000 }],
+    "stats": [{ "id": "base_cold_damage_resistance_%", "min": 42, "max": 45 }]
+  },
+  "DesecratedStunRecovery": {
+    "domain": "desecrated",
+    "generation_type": "suffix",
+    "groups": ["StunRecovery"],
+    "implicit_tags": [],
+    "is_essence_only": false,
+    "is_desecrated": true,
+    "name": "of the Abyssal Wall",
+    "required_level": 25,
+    "tier": 1,
+    "spawn_weights": [{ "tag": "ring", "weight": 1400 }],
+    "stats": [{ "id": "base_stun_recovery_+%", "min": 18, "max": 25 }]
+  }
+}

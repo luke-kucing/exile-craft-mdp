@@ -1,0 +1,8 @@
+{
+  "Metadata/Items/Armours/Gloves/GlovesIntEndgame": {
+    "name": "Sirenscale Gloves (Katla's Gloom)",
+    "domain": "item",
+    "item_class": "Gloves",
+    "tags": ["gloves", "int_armour", "armour", "katla_decay", "default"]
+  }
+}

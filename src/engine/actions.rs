@@ -1,0 +1,2734 @@
+use std::collections::HashMap;
+
+use smallvec::SmallVec;
+
+use crate::data::repoe::{AffixSide, EssenceBehavior, PriceTable, RepoeDataset};
+use crate::data::spec::{CraftSpec, CraftingMethod, GameMode, ItemRarity};
+use crate::engine::mod_pool::{
+    ANCIENT_BONE_ILVL_FLOOR, GREATER_ORB_ILVL_FLOOR, GREATER_TRANSMUTE_ILVL_FLOOR, ModPool,
+    PERFECT_ORB_ILVL_FLOOR, PERFECT_TRANSMUTE_ILVL_FLOOR, RollOutcome,
+};
+use crate::engine::state::{
+    CraftState, CraftedSlot, DesecratedSlot, LOCK_PREFIXES, LOCK_SUFFIXES,
+};
+
+/// Transition semantics of an MDP action.
+#[derive(Debug, Clone)]
+pub enum TransitionKind {
+    /// Standard stochastic transition: list of `(next_state, probability)`.
+    Standard(Vec<(CraftState, f64)>),
+    /// Single 3-choice reveal (PoE2 Well of Souls / PoE1 Veiled Orb):
+    /// player observes offered states and picks the optimal one.
+    ChoiceReveal(Vec<(f64, SmallVec<[CraftState; 3]>)>),
+    /// 3-choice reveal with 1 optional full reroll (PoE2 `Omen of Abyssal Echoes`):
+    /// player sees Draw 1 and either accepts `best(Draw 1)` or rerolls once for an independent Draw 2.
+    ChoiceRevealWithReroll(Vec<(f64, SmallVec<[CraftState; 3]>)>),
+}
+
+/// A concrete action available from a `CraftState`.
+#[derive(Debug, Clone)]
+pub struct CraftAction {
+    pub name: String,
+    pub cost: f64,
+    pub kind: TransitionKind,
+    /// True if this action resets/abandons the base (counted as a brick/reset in profiling).
+    pub is_reset: bool,
+}
+
+/// Resolved essence action bound to a specific target or junk side on the current base.
+#[derive(Debug, Clone)]
+pub struct ResolvedEssence {
+    pub name: String,
+    pub price_key: String,
+    pub side: AffixSide,
+    pub target_index: Option<u8>,
+    pub behavior: EssenceBehavior,
+    pub tag_mask: u8,
+}
+
+/// Resolved Recombinator donor item available to merge with a 1-mod item on this base.
+#[derive(Debug, Clone)]
+pub struct ResolvedDonor {
+    pub name: String,
+    pub cost: f64,
+    pub target_index: usize,
+    pub side: AffixSide,
+    pub base_success_prob_override: Option<f64>,
+}
+
+/// Action generator configured from a `CraftSpec`, `ModPool`, and `PriceTable`.
+#[derive(Debug, Clone)]
+pub struct ActionEngine {
+    pub game: GameMode,
+    pub spec: CraftSpec,
+    pub prices: PriceTable,
+    pub track_whittling: bool,
+    pub track_homogenising: bool,
+    pub restart_state: CraftState,
+    pub restart_cost: f64,
+    pub essences: Vec<ResolvedEssence>,
+    pub donors: Vec<ResolvedDonor>,
+}
+
+impl ActionEngine {
+    pub fn new(
+        dataset: &RepoeDataset,
+        pool: &ModPool,
+        spec: &CraftSpec,
+        prices: PriceTable,
+        restart_state: CraftState,
+        restart_cost: f64,
+    ) -> Self {
+        let track_whittling =
+            spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
+        let track_homogenising = spec.game == GameMode::Poe2
+            && (spec.has_method(CraftingMethod::HomogenisingExalt)
+                || spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+        let mut essences = Vec::new();
+        if spec.has_method(CraftingMethod::Essence) {
+            for ess_name in &spec.essences {
+                if let Some((_k, raw)) = dataset.essences.iter().find(|(k, v)| {
+                    k.eq_ignore_ascii_case(ess_name) || v.name.eq_ignore_ascii_case(ess_name)
+                }) {
+                    let mod_id = raw.mods.get(&pool.base.item_class).or_else(|| {
+                        pool.base.tags.iter().find_map(|t| raw.mods.get(t))
+                    });
+                    if let Some(mid) = mod_id
+                        && let Some(mdef) = pool.all_mods.iter().find(|m| &m.id == mid)
+                    {
+                        let t_idx = pool.classify_mod(mdef).map(|i| i as u8);
+                        essences.push(ResolvedEssence {
+                            name: raw.name.clone(),
+                            price_key: raw.name.clone(),
+                            side: mdef.side,
+                            target_index: t_idx,
+                            behavior: raw.resolved_behavior(spec.game == GameMode::Poe2),
+                            tag_mask: pool.tag_bitmask(&mdef.tags),
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut donors = Vec::new();
+        if spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::Recombinator) {
+            for d in &spec.recombinator_donors {
+                if let Some((idx, t)) = pool.goal.targets.iter().enumerate().find(|(_, t)| {
+                    t.group == d.group
+                        && d.side.is_none_or(|sd| sd == t.side)
+                        && d.tier_max <= t.tier_max
+                }) {
+                    donors.push(ResolvedDonor {
+                        name: d.name.clone(),
+                        cost: d.cost,
+                        target_index: idx,
+                        side: t.side,
+                        base_success_prob_override: d.base_success_prob_override,
+                    });
+                }
+            }
+        }
+
+        Self {
+            game: spec.game,
+            spec: spec.clone(),
+            prices,
+            track_whittling,
+            track_homogenising,
+            restart_state,
+            restart_cost,
+            essences,
+            donors,
+        }
+    }
+
+    /// Apply a single `RollOutcome` to `state`, returning the canonicalized next state.
+    pub fn apply_roll_outcome(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        outcome: RollOutcome,
+    ) -> CraftState {
+        let mut next = state;
+        match outcome {
+            RollOutcome::Target(i) => {
+                let side = pool.goal.targets[i as usize].side;
+                next.target_mask |= 1 << i;
+                match side {
+                    AffixSide::Prefix => next.open_p = next.open_p.saturating_sub(1),
+                    AffixSide::Suffix => next.open_s = next.open_s.saturating_sub(1),
+                }
+            }
+            RollOutcome::Junk {
+                side,
+                is_low_ilvl,
+                tag_mask,
+            } => {
+                match side {
+                    AffixSide::Prefix => {
+                        next.open_p = next.open_p.saturating_sub(1);
+                        if self.track_whittling && is_low_ilvl {
+                            next.junk_p_low = next.junk_p_low.saturating_add(1);
+                        }
+                    }
+                    AffixSide::Suffix => {
+                        next.open_s = next.open_s.saturating_sub(1);
+                        if self.track_whittling && is_low_ilvl {
+                            next.junk_s_low = next.junk_s_low.saturating_add(1);
+                        }
+                    }
+                }
+                if self.track_homogenising {
+                    next.junk_tags |= tag_mask;
+                }
+            }
+        }
+        next.canonicalize(
+            pool.goal.prefix_target_mask,
+            pool.goal.suffix_target_mask,
+            self.track_whittling,
+            self.track_homogenising,
+        )
+    }
+
+    /// Apply a PoE2 Essence outcome, marking the single Crafted Modifier slot
+    /// (since PoE2 0.5.0/1.0.0 items can hold at most ONE Crafted Modifier at a time).
+    fn apply_crafted_outcome(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        outcome: RollOutcome,
+    ) -> CraftState {
+        let mut next = self.apply_roll_outcome(pool, state, outcome);
+        next.crafted = match outcome {
+            RollOutcome::Target(i) => CraftedSlot::Target(i),
+            RollOutcome::Junk {
+                side: AffixSide::Prefix,
+                is_low_ilvl,
+                ..
+            } => CraftedSlot::JunkPrefix { is_low_ilvl },
+            RollOutcome::Junk {
+                side: AffixSide::Suffix,
+                is_low_ilvl,
+                ..
+            } => CraftedSlot::JunkSuffix { is_low_ilvl },
+        };
+        next
+    }
+
+    /// Apply a Desecrated / Veiled reveal outcome, recording the exact `DesecratedSlot`
+    /// so `Omen of Light` can deterministically remove it later.
+    fn apply_desecrated_outcome(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        outcome: RollOutcome,
+    ) -> CraftState {
+        let mut next = self.apply_roll_outcome(pool, state, outcome);
+        next.desecrated = match outcome {
+            RollOutcome::Target(i) => DesecratedSlot::Target(i),
+            RollOutcome::Junk {
+                side: AffixSide::Prefix,
+                is_low_ilvl,
+                ..
+            } => DesecratedSlot::JunkPrefix { is_low_ilvl },
+            RollOutcome::Junk {
+                side: AffixSide::Suffix,
+                is_low_ilvl,
+                ..
+            } => DesecratedSlot::JunkSuffix { is_low_ilvl },
+        };
+        next
+    }
+
+    /// Deterministically remove ONLY the Desecrated modifier (PoE2 `Omen of Light + Annul`).
+    fn remove_desecrated_only(&self, pool: &ModPool, state: CraftState) -> Option<CraftState> {
+        let mut next = state;
+        match state.desecrated {
+            DesecratedSlot::None => return None,
+            DesecratedSlot::Target(i) => {
+                if state.fractured.has_target(i) {
+                    return None;
+                }
+                let side = pool.goal.targets[i as usize].side;
+                next.target_mask &= !(1 << i);
+                match side {
+                    AffixSide::Prefix => next.open_p += 1,
+                    AffixSide::Suffix => next.open_s += 1,
+                }
+            }
+            DesecratedSlot::JunkPrefix { is_low_ilvl } => {
+                next.open_p += 1;
+                if is_low_ilvl {
+                    next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                }
+            }
+            DesecratedSlot::JunkSuffix { is_low_ilvl } => {
+                next.open_s += 1;
+                if is_low_ilvl {
+                    next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                }
+            }
+        }
+        next.desecrated = DesecratedSlot::None;
+        Some(next.canonicalize(
+            pool.goal.prefix_target_mask,
+            pool.goal.suffix_target_mask,
+            self.track_whittling,
+            self.track_homogenising,
+        ))
+    }
+
+    /// Compute the probability distribution of removing 1 removable modifier from `state`.
+    pub fn removal_distribution(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        side_filter: Option<AffixSide>,
+        whittle_lowest: bool,
+    ) -> Vec<(CraftState, f64)> {
+        let mut candidates: Vec<(CraftState, f64)> = Vec::new();
+        let mut low_junk_candidates: Vec<(CraftState, f64)> = Vec::new();
+
+        let p_locked = (state.locks & LOCK_PREFIXES) != 0;
+        let s_locked = (state.locks & LOCK_SUFFIXES) != 0;
+
+        let allow_p = side_filter != Some(AffixSide::Suffix) && !p_locked;
+        let allow_s = side_filter != Some(AffixSide::Prefix) && !s_locked;
+
+        // 1. Removable target mods
+        for (i, t) in pool.goal.targets.iter().enumerate() {
+            if (state.target_mask & (1 << i)) == 0 {
+                continue;
+            }
+            if state.fractured.has_target(i as u8) {
+                continue;
+            }
+            if (t.side == AffixSide::Prefix && !allow_p)
+                || (t.side == AffixSide::Suffix && !allow_s)
+            {
+                continue;
+            }
+            let mut next = state;
+            next.target_mask &= !(1 << i);
+            match t.side {
+                AffixSide::Prefix => next.open_p += 1,
+                AffixSide::Suffix => next.open_s += 1,
+            }
+            if next.desecrated == DesecratedSlot::Target(i as u8) {
+                next.desecrated = DesecratedSlot::None;
+            }
+            if next.crafted == CraftedSlot::Target(i as u8) {
+                next.crafted = CraftedSlot::None;
+            }
+            candidates.push((
+                next.canonicalize(
+                    pool.goal.prefix_target_mask,
+                    pool.goal.suffix_target_mask,
+                    self.track_whittling,
+                    self.track_homogenising,
+                ),
+                1.0,
+            ));
+        }
+
+        // 2. Removable PoE1 metamods
+        if self.game == GameMode::Poe1 {
+            if (state.locks & LOCK_PREFIXES) != 0 && allow_s {
+                let mut next = state;
+                next.locks &= !LOCK_PREFIXES;
+                next.open_s += 1;
+                candidates.push((
+                    next.canonicalize(
+                        pool.goal.prefix_target_mask,
+                        pool.goal.suffix_target_mask,
+                        self.track_whittling,
+                        self.track_homogenising,
+                    ),
+                    1.0,
+                ));
+            }
+            if (state.locks & LOCK_SUFFIXES) != 0 && allow_p {
+                let mut next = state;
+                next.locks &= !LOCK_SUFFIXES;
+                next.open_p += 1;
+                candidates.push((
+                    next.canonicalize(
+                        pool.goal.prefix_target_mask,
+                        pool.goal.suffix_target_mask,
+                        self.track_whittling,
+                        self.track_homogenising,
+                    ),
+                    1.0,
+                ));
+            }
+        }
+
+        // 3. Removable junk prefixes (tracking desecrated, crafted, and unrevealed Forgemarks)
+        if allow_p {
+            let total_jp = state.junk_p_total(pool.goal.prefix_target_mask);
+            let frac_jp = state.fractured.junk_p;
+            let rem_jp = total_jp.saturating_sub(frac_jp);
+            if rem_jp > 0 {
+                let fmark_p = state.forgemark_p.min(rem_jp);
+                let unmk_rem_jp = rem_jp.saturating_sub(fmark_p);
+                let low_jp = state.junk_p_low.min(unmk_rem_jp);
+                let high_jp = unmk_rem_jp.saturating_sub(low_jp);
+
+                let des_is_low_jp = matches!(
+                    state.desecrated,
+                    DesecratedSlot::JunkPrefix { is_low_ilvl: true }
+                );
+                let des_is_high_jp = matches!(
+                    state.desecrated,
+                    DesecratedSlot::JunkPrefix { is_low_ilvl: false }
+                );
+                // If a crafted junk prefix is fractured, it stays permanently locked (not in `rem_jp`).
+                let craft_jp_removable = !(frac_jp > 0 && unmk_rem_jp == 0);
+                let craft_is_low_jp = craft_jp_removable
+                    && matches!(state.crafted, CraftedSlot::JunkPrefix { is_low_ilvl: true });
+                let craft_is_high_jp = craft_jp_removable
+                    && matches!(
+                        state.crafted,
+                        CraftedSlot::JunkPrefix { is_low_ilvl: false }
+                    );
+
+                if fmark_p > 0 {
+                    let mut next = state;
+                    next.open_p += 1;
+                    next.forgemark_p = next.forgemark_p.saturating_sub(1);
+                    candidates.push((
+                        next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        ),
+                        fmark_p as f64,
+                    ));
+                }
+
+                if low_jp > 0 {
+                    let des_cnt = u8::from(des_is_low_jp).min(low_jp);
+                    let craft_cnt = u8::from(craft_is_low_jp).min(low_jp.saturating_sub(des_cnt));
+                    let plain_cnt = low_jp.saturating_sub(des_cnt + craft_cnt);
+                    if des_cnt > 0 {
+                        let mut next = state;
+                        next.open_p += 1;
+                        next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                        next.desecrated = DesecratedSlot::None;
+                        let c = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        low_junk_candidates.push((c, des_cnt as f64));
+                        candidates.push((c, des_cnt as f64));
+                    }
+                    if craft_cnt > 0 {
+                        let mut next = state;
+                        next.open_p += 1;
+                        next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                        next.crafted = CraftedSlot::None;
+                        let c = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        low_junk_candidates.push((c, craft_cnt as f64));
+                        candidates.push((c, craft_cnt as f64));
+                    }
+                    if plain_cnt > 0 {
+                        let mut next = state;
+                        next.open_p += 1;
+                        next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                        let c = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        low_junk_candidates.push((c, plain_cnt as f64));
+                        candidates.push((c, plain_cnt as f64));
+                    }
+                }
+                if high_jp > 0 {
+                    let des_cnt = u8::from(des_is_high_jp).min(high_jp);
+                    let craft_cnt = u8::from(craft_is_high_jp).min(high_jp.saturating_sub(des_cnt));
+                    let plain_cnt = high_jp.saturating_sub(des_cnt + craft_cnt);
+                    if des_cnt > 0 {
+                        let mut next = state;
+                        next.open_p += 1;
+                        next.desecrated = DesecratedSlot::None;
+                        candidates.push((
+                            next.canonicalize(
+                                pool.goal.prefix_target_mask,
+                                pool.goal.suffix_target_mask,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            ),
+                            des_cnt as f64,
+                        ));
+                    }
+                    if craft_cnt > 0 {
+                        let mut next = state;
+                        next.open_p += 1;
+                        next.crafted = CraftedSlot::None;
+                        candidates.push((
+                            next.canonicalize(
+                                pool.goal.prefix_target_mask,
+                                pool.goal.suffix_target_mask,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            ),
+                            craft_cnt as f64,
+                        ));
+                    }
+                    if plain_cnt > 0 {
+                        let mut next = state;
+                        next.open_p += 1;
+                        candidates.push((
+                            next.canonicalize(
+                                pool.goal.prefix_target_mask,
+                                pool.goal.suffix_target_mask,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            ),
+                            plain_cnt as f64,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 4. Removable junk suffixes (tracking desecrated, crafted, unrevealed Forgemarks, and Bloodmark)
+        if allow_s {
+            let total_js = state.junk_s_total(pool.goal.suffix_target_mask);
+            let frac_js = state.fractured.junk_s;
+            let rem_js = total_js.saturating_sub(frac_js);
+            if rem_js > 0 {
+                let bmark_s = u8::from(state.has_bloodmark).min(rem_js);
+                let fmark_s = state.forgemark_s.min(rem_js.saturating_sub(bmark_s));
+                let unmk_rem_js = rem_js.saturating_sub(bmark_s + fmark_s);
+                let low_js = state.junk_s_low.min(unmk_rem_js);
+                let high_js = unmk_rem_js.saturating_sub(low_js);
+
+                let des_is_low_js = matches!(
+                    state.desecrated,
+                    DesecratedSlot::JunkSuffix { is_low_ilvl: true }
+                );
+                let des_is_high_js = matches!(
+                    state.desecrated,
+                    DesecratedSlot::JunkSuffix { is_low_ilvl: false }
+                );
+                let craft_js_removable = !(frac_js > 0 && unmk_rem_js == 0);
+                let craft_is_low_js = craft_js_removable
+                    && matches!(state.crafted, CraftedSlot::JunkSuffix { is_low_ilvl: true });
+                let craft_is_high_js = craft_js_removable
+                    && matches!(
+                        state.crafted,
+                        CraftedSlot::JunkSuffix { is_low_ilvl: false }
+                    );
+
+                if bmark_s > 0 {
+                    let mut next = state;
+                    next.open_s += 1;
+                    next.has_bloodmark = false;
+                    candidates.push((
+                        next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        ),
+                        bmark_s as f64,
+                    ));
+                }
+                if fmark_s > 0 {
+                    let mut next = state;
+                    next.open_s += 1;
+                    next.forgemark_s = next.forgemark_s.saturating_sub(1);
+                    candidates.push((
+                        next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        ),
+                        fmark_s as f64,
+                    ));
+                }
+
+                if low_js > 0 {
+                    let des_cnt = u8::from(des_is_low_js).min(low_js);
+                    let craft_cnt = u8::from(craft_is_low_js).min(low_js.saturating_sub(des_cnt));
+                    let plain_cnt = low_js.saturating_sub(des_cnt + craft_cnt);
+                    if des_cnt > 0 {
+                        let mut next = state;
+                        next.open_s += 1;
+                        next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                        next.desecrated = DesecratedSlot::None;
+                        let c = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        low_junk_candidates.push((c, des_cnt as f64));
+                        candidates.push((c, des_cnt as f64));
+                    }
+                    if craft_cnt > 0 {
+                        let mut next = state;
+                        next.open_s += 1;
+                        next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                        next.crafted = CraftedSlot::None;
+                        let c = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        low_junk_candidates.push((c, craft_cnt as f64));
+                        candidates.push((c, craft_cnt as f64));
+                    }
+                    if plain_cnt > 0 {
+                        let mut next = state;
+                        next.open_s += 1;
+                        next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                        let c = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        low_junk_candidates.push((c, plain_cnt as f64));
+                        candidates.push((c, plain_cnt as f64));
+                    }
+                }
+                if high_js > 0 {
+                    let des_cnt = u8::from(des_is_high_js).min(high_js);
+                    let craft_cnt = u8::from(craft_is_high_js).min(high_js.saturating_sub(des_cnt));
+                    let plain_cnt = high_js.saturating_sub(des_cnt + craft_cnt);
+                    if des_cnt > 0 {
+                        let mut next = state;
+                        next.open_s += 1;
+                        next.desecrated = DesecratedSlot::None;
+                        candidates.push((
+                            next.canonicalize(
+                                pool.goal.prefix_target_mask,
+                                pool.goal.suffix_target_mask,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            ),
+                            des_cnt as f64,
+                        ));
+                    }
+                    if craft_cnt > 0 {
+                        let mut next = state;
+                        next.open_s += 1;
+                        next.crafted = CraftedSlot::None;
+                        candidates.push((
+                            next.canonicalize(
+                                pool.goal.prefix_target_mask,
+                                pool.goal.suffix_target_mask,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            ),
+                            craft_cnt as f64,
+                        ));
+                    }
+                    if plain_cnt > 0 {
+                        let mut next = state;
+                        next.open_s += 1;
+                        candidates.push((
+                            next.canonicalize(
+                                pool.goal.prefix_target_mask,
+                                pool.goal.suffix_target_mask,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            ),
+                            plain_cnt as f64,
+                        ));
+                    }
+                }
+            }
+        }
+
+        let chosen = if whittle_lowest && !low_junk_candidates.is_empty() {
+            low_junk_candidates
+        } else {
+            candidates
+        };
+
+        normalize_transitions(chosen)
+    }
+
+    /// Validate configured essences & methods against the loaded `PriceTable`,
+    /// returning human-readable warnings for any silently-unpriced items.
+    pub fn price_warnings(&self, pool: &ModPool) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.spec.has_method(CraftingMethod::Essence) {
+            for ess in &self.essences {
+                if self.prices.get_or(&ess.price_key, 0.0) <= 0.0 {
+                    warnings.push(format!(
+                        "missing/zero price for configured essence '{}' (action skipped)",
+                        ess.price_key
+                    ));
+                }
+            }
+        }
+        let check_method = |m: CraftingMethod, key: &str, warnings: &mut Vec<String>| {
+            if self.spec.has_method(m) && self.prices.get_or(key, 0.0) <= 0.0 {
+                warnings.push(format!(
+                    "missing/zero price for '{key}' required by enabled method {m:?}"
+                ));
+            }
+        };
+        check_method(CraftingMethod::NormalExalt, "exalted_orb", &mut warnings);
+        check_method(CraftingMethod::GreaterExalt, "greater_exalted_orb", &mut warnings);
+        check_method(CraftingMethod::PerfectExalt, "perfect_exalted_orb", &mut warnings);
+        check_method(CraftingMethod::NormalChaos, "chaos_orb", &mut warnings);
+        check_method(CraftingMethod::GreaterChaos, "greater_chaos_orb", &mut warnings);
+        check_method(CraftingMethod::PerfectChaos, "perfect_chaos_orb", &mut warnings);
+        check_method(CraftingMethod::Annul, "orb_of_annulment", &mut warnings);
+        check_method(CraftingMethod::ChaosWhittling, "omen_of_whittling", &mut warnings);
+        check_method(CraftingMethod::FracturingOrb, "fracturing_orb", &mut warnings);
+        check_method(CraftingMethod::Desecration, "abyssal_bone", &mut warnings);
+        check_method(CraftingMethod::OmenOfAbyssalEchoes, "omen_of_abyssal_echoes", &mut warnings);
+        check_method(CraftingMethod::OmenOfLight, "omen_of_light", &mut warnings);
+        if self.spec.has_method(CraftingMethod::AncientDesecration) {
+            let slot_key = ancient_bone_price_key(&pool.base.tags);
+            if self.prices.get_or(slot_key, self.prices.get_or("ancient_bone", 0.0)) <= 0.0 {
+                warnings.push(format!(
+                    "missing/zero price for '{slot_key}' / 'ancient_bone' required by AncientDesecration"
+                ));
+            }
+        }
+        if self.spec.has_method(CraftingMethod::BloodvialReforge) {
+            let (_, vkey) = bloodvial_for_base(&pool.base.tags);
+            if self.prices.get_or(vkey, self.prices.get_or("bloodvial", 0.0)) <= 0.0 {
+                warnings.push(format!(
+                    "missing/zero price for '{vkey}' required by BloodvialReforge"
+                ));
+            }
+        }
+        warnings
+    }
+
+    /// Generate all legal actions and exact transitions from `state`.
+    pub fn actions_from(&self, pool: &ModPool, state: CraftState) -> Vec<CraftAction> {
+        if pool.goal.is_goal(&state) {
+            return Vec::new();
+        }
+
+        // Exact dead-end collapse: if fractured mods make the goal permanently impossible,
+        // only abandoning/restarting the base can make progress.
+        if pool.is_permanently_bricked(&state) {
+            let mut actions = Vec::new();
+            if self.spec.has_method(CraftingMethod::RestartFromBase) && state != self.restart_state
+            {
+                actions.push(CraftAction {
+                    name: "Abandon & Buy Fresh Base".to_string(),
+                    cost: self.restart_cost.max(1e-6),
+                    kind: TransitionKind::Standard(vec![(self.restart_state, 1.0)]),
+                    is_reset: true,
+                });
+            }
+            return actions;
+        }
+
+        let mut actions = match state.rarity {
+            ItemRarity::Normal => self.normal_actions(pool, state),
+            ItemRarity::Magic => self.magic_actions(pool, state),
+            ItemRarity::Rare => self.rare_actions(pool, state),
+        };
+
+        // Recombinator action: available on ANY non-fractured Magic or Rare item carrying exactly 1 target mod
+        // (in PoE2's Recombinator UI you select ONLY your target mod + the donor's target mod,
+        // stripping any unselected junk mods on success!).
+        if self.game == GameMode::Poe2
+            && self.spec.has_method(CraftingMethod::Recombinator)
+            && !state.has_any_fractured()
+            && !state.has_unrevealed_marks()
+            && state.target_mask.count_ones() == 1
+        {
+            self.push_recombinator_actions(pool, state, &mut actions);
+        }
+
+        // Mandatory Reset / Buy Fresh Base Edge
+        if self.spec.has_method(CraftingMethod::RestartFromBase) && state != self.restart_state {
+            actions.push(CraftAction {
+                name: "Abandon & Buy Fresh Base".to_string(),
+                cost: self.restart_cost.max(1e-6),
+                kind: TransitionKind::Standard(vec![(self.restart_state, 1.0)]),
+                is_reset: true,
+            });
+        }
+
+        actions
+    }
+
+    /// Actions legal on a `Normal` (white, 0-mod) item.
+    fn normal_actions(&self, pool: &ModPool, state: CraftState) -> Vec<CraftAction> {
+        let mut actions = Vec::new();
+
+        // 1. Transmutation Orbs (Normal / Greater / Perfect) -> Magic (+1 mod)
+        let trans_tiers = [
+            (
+                CraftingMethod::TransmuteAugment,
+                "Orb of Transmutation",
+                "orb_of_transmutation",
+                0,
+            ),
+            (
+                CraftingMethod::GreaterTransmuteAugment,
+                "Greater Orb of Transmutation",
+                "greater_transmutation_orb",
+                GREATER_TRANSMUTE_ILVL_FLOOR,
+            ),
+            (
+                CraftingMethod::PerfectTransmuteAugment,
+                "Perfect Orb of Transmutation",
+                "perfect_transmutation_orb",
+                PERFECT_TRANSMUTE_ILVL_FLOOR,
+            ),
+        ];
+
+        for (method, label, key, floor) in trans_tiers {
+            if !self.spec.has_method(method) {
+                continue;
+            }
+            let cost = self.prices.get_or(key, 0.0);
+            if cost <= 0.0 {
+                continue;
+            }
+            let dist = pool.roll_distribution_with_slots(
+                &state,
+                1,
+                1,
+                None,
+                floor,
+                None,
+                self.track_whittling,
+                self.track_homogenising,
+            );
+            if !dist.is_empty() {
+                let raw: Vec<(CraftState, f64)> = dist
+                    .into_iter()
+                    .map(|(o, p)| {
+                        let mut ns = self.apply_roll_outcome(pool, state, o);
+                        ns.rarity = ItemRarity::Magic;
+                        (ns, p)
+                    })
+                    .collect();
+                actions.push(CraftAction {
+                    name: label.to_string(),
+                    cost,
+                    kind: TransitionKind::Standard(normalize_transitions(raw)),
+                    is_reset: false,
+                });
+            }
+        }
+
+        // 2. Orb of Alchemy -> Rare (+4 random mods)
+        if self.spec.has_method(CraftingMethod::Alchemy) {
+            let cost = self.prices.get_or("orb_of_alchemy", 0.0);
+            if cost > 0.0 {
+                let mut rare_start = state;
+                rare_start.rarity = ItemRarity::Rare;
+                if let Some(trans) = self.roll_n_random_mods(pool, rare_start, 4) {
+                    actions.push(CraftAction {
+                        name: "Orb of Alchemy".to_string(),
+                        cost,
+                        kind: TransitionKind::Standard(trans),
+                        is_reset: false,
+                    });
+                }
+            }
+        }
+
+        // 3. Essences on Normal item: ONLY PoE1 Reroll Essences work on Normal items!
+        // (In PoE2, Lesser/Normal/Greater Essences require Magic items, and Perfect Essences require Rare items.)
+        if self.spec.has_method(CraftingMethod::Essence) {
+            for ess in &self.essences {
+                if ess.behavior != EssenceBehavior::Poe1Reroll {
+                    continue;
+                }
+                let cost = self.prices.get_or(&ess.price_key, 0.0);
+                if cost <= 0.0 {
+                    continue;
+                }
+                let outcome = match ess.target_index {
+                    Some(i) => RollOutcome::Target(i),
+                    None => RollOutcome::Junk {
+                        side: ess.side,
+                        is_low_ilvl: false,
+                        tag_mask: 0,
+                    },
+                };
+                let mut seeded = self.apply_roll_outcome(pool, state, outcome);
+                seeded.rarity = ItemRarity::Rare;
+                if let Some(trans) = self.roll_n_random_mods(pool, seeded, 3) {
+                    actions.push(CraftAction {
+                        name: format!("{} (Normal -> Rare)", ess.name),
+                        cost,
+                        kind: TransitionKind::Standard(trans),
+                        is_reset: false,
+                    });
+                }
+            }
+        }
+
+        actions
+    }
+
+    /// Actions legal on a `Magic` (blue, max 1P + 1S) item.
+    fn magic_actions(&self, pool: &ModPool, state: CraftState) -> Vec<CraftAction> {
+        let mut actions = Vec::new();
+        let avail_p = state.open_p_for_rarity();
+        let avail_s = state.open_s_for_rarity();
+
+        // 1. Augmentation Orbs (Normal / Greater / Perfect) -> stays Magic, fills open side (1P/1S cap!)
+        if avail_p > 0 || avail_s > 0 {
+            let aug_tiers = [
+                (
+                    CraftingMethod::TransmuteAugment,
+                    "Orb of Augmentation",
+                    "orb_of_augmentation",
+                    0,
+                ),
+                (
+                    CraftingMethod::GreaterTransmuteAugment,
+                    "Greater Orb of Augmentation",
+                    "greater_augmentation_orb",
+                    GREATER_TRANSMUTE_ILVL_FLOOR,
+                ),
+                (
+                    CraftingMethod::PerfectTransmuteAugment,
+                    "Perfect Orb of Augmentation",
+                    "perfect_augmentation_orb",
+                    PERFECT_TRANSMUTE_ILVL_FLOOR,
+                ),
+            ];
+            for (method, label, key, floor) in aug_tiers {
+                if !self.spec.has_method(method) {
+                    continue;
+                }
+                let cost = self.prices.get_or(key, 0.0);
+                if cost <= 0.0 {
+                    continue;
+                }
+                let dist = pool.roll_distribution_with_slots(
+                    &state,
+                    avail_p,
+                    avail_s,
+                    None,
+                    floor,
+                    None,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                if !dist.is_empty() {
+                    let raw: Vec<(CraftState, f64)> = dist
+                        .into_iter()
+                        .map(|(o, p)| {
+                            let mut ns = self.apply_roll_outcome(pool, state, o);
+                            ns.rarity = ItemRarity::Magic;
+                            (ns, p)
+                        })
+                        .collect();
+                    actions.push(CraftAction {
+                        name: label.to_string(),
+                        cost,
+                        kind: TransitionKind::Standard(normalize_transitions(raw)),
+                        is_reset: false,
+                    });
+                }
+            }
+        }
+
+        // 2. Regal Orbs (Normal / Greater / Perfect, +/- Omen of Homogenising Coronation) -> Rare (+1 mod)
+        let regal_tiers = [
+            (CraftingMethod::Regal, "Regal Orb", "regal_orb", 0),
+            (
+                CraftingMethod::GreaterRegal,
+                "Greater Regal Orb",
+                "greater_regal_orb",
+                GREATER_ORB_ILVL_FLOOR,
+            ),
+            (
+                CraftingMethod::PerfectRegal,
+                "Perfect Regal Orb",
+                "perfect_regal_orb",
+                PERFECT_ORB_ILVL_FLOOR,
+            ),
+        ];
+        let homog_coro = self.game == GameMode::Poe2
+            && self.spec.has_method(CraftingMethod::HomogenisingCoronation);
+        let homog_coro_cost = self.prices.get_or("omen_homogenising_coronation", 0.0);
+        let active_tags = pool.goal.total_active_tags(&state);
+
+        for (method, label, key, floor) in regal_tiers {
+            if !self.spec.has_method(method) {
+                continue;
+            }
+            let base_cost = self.prices.get_or(key, 0.0);
+            if base_cost <= 0.0 {
+                continue;
+            }
+
+            // Standard Regal -> Rare (full 3P/3S capacity for the added mod!)
+            let dist = pool.roll_distribution_with_slots(
+                &state,
+                state.open_p,
+                state.open_s,
+                None,
+                floor,
+                None,
+                self.track_whittling,
+                self.track_homogenising,
+            );
+            if !dist.is_empty() {
+                let raw: Vec<(CraftState, f64)> = dist
+                    .into_iter()
+                    .map(|(o, p)| {
+                        let mut ns = self.apply_roll_outcome(pool, state, o);
+                        ns.rarity = ItemRarity::Rare;
+                        (ns, p)
+                    })
+                    .collect();
+                actions.push(CraftAction {
+                    name: label.to_string(),
+                    cost: base_cost,
+                    kind: TransitionKind::Standard(normalize_transitions(raw)),
+                    is_reset: false,
+                });
+            }
+
+            // Regal + Omen of Homogenising Coronation -> Rare (tag-matched!)
+            if homog_coro && homog_coro_cost > 0.0 && active_tags != 0 {
+                let hdist = pool.roll_distribution_with_slots(
+                    &state,
+                    state.open_p,
+                    state.open_s,
+                    None,
+                    floor,
+                    Some(active_tags),
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                if !hdist.is_empty() {
+                    let raw: Vec<(CraftState, f64)> = hdist
+                        .into_iter()
+                        .map(|(o, p)| {
+                            let mut ns = self.apply_roll_outcome(pool, state, o);
+                            ns.rarity = ItemRarity::Rare;
+                            (ns, p)
+                        })
+                        .collect();
+                    actions.push(CraftAction {
+                        name: format!("{label} + Homogenising Coronation"),
+                        cost: base_cost + homog_coro_cost,
+                        kind: TransitionKind::Standard(normalize_transitions(raw)),
+                        is_reset: false,
+                    });
+                }
+            }
+        }
+
+        // 3. PoE2 Lesser/Normal/Greater Essence on Magic -> Rare (NO removal; Perfect Essences cannot be used on Magic!)
+        // PoE2 0.5+/1.0 rule: Essences apply a Crafted Modifier, and items can hold at most ONE Crafted Modifier!
+        if self.spec.has_method(CraftingMethod::Essence) && !state.has_crafted() {
+            for ess in &self.essences {
+                if ess.behavior != EssenceBehavior::Poe2MagicUpgrade {
+                    continue;
+                }
+                let cost = self.prices.get_or(&ess.price_key, 0.0);
+                if cost <= 0.0 {
+                    continue;
+                }
+                if let Some(t_idx) = ess.target_index
+                    && (state.target_mask & (1 << t_idx)) != 0
+                {
+                    continue;
+                }
+                let outcome = match ess.target_index {
+                    Some(i) => RollOutcome::Target(i),
+                    None => RollOutcome::Junk {
+                        side: ess.side,
+                        is_low_ilvl: false,
+                        tag_mask: if self.track_homogenising { ess.tag_mask } else { 0 },
+                    },
+                };
+                let mut ns = self.apply_crafted_outcome(pool, state, outcome);
+                ns.rarity = ItemRarity::Rare;
+                actions.push(CraftAction {
+                    name: format!("{} (Magic -> Rare)", ess.name),
+                    cost,
+                    kind: TransitionKind::Standard(vec![(ns, 1.0)]),
+                    is_reset: false,
+                });
+            }
+        }
+
+        // 4. Orb of Alchemy on Magic (PoE2: wipes unfractured Magic mods and rolls a fresh 4-mod Rare!)
+        if self.game == GameMode::Poe2
+            && self.spec.has_method(CraftingMethod::Alchemy)
+            && !state.has_any_fractured()
+        {
+            let cost = self.prices.get_or("orb_of_alchemy", 0.0);
+            if cost > 0.0 {
+                if let Some(trans) = self.roll_n_random_mods(pool, CraftState::empty_rare(), 4) {
+                    actions.push(CraftAction {
+                        name: "Orb of Alchemy (Magic -> 4-mod Rare)".to_string(),
+                        cost,
+                        kind: TransitionKind::Standard(trans),
+                        is_reset: false,
+                    });
+                }
+            }
+        }
+
+        // 5. Orb of Annulment on Magic (removes 1 mod, stays Magic)
+        if self.spec.has_method(CraftingMethod::Annul) && state.total_mods() > 0 {
+            let cost = self.prices.get_or("orb_of_annulment", 0.0);
+            if cost > 0.0 {
+                let trans = self.removal_distribution(pool, state, None, false);
+                if !trans.is_empty() {
+                    actions.push(CraftAction {
+                        name: "Orb of Annulment (Magic)".to_string(),
+                        cost,
+                        kind: TransitionKind::Standard(trans),
+                        is_reset: false,
+                    });
+                }
+            }
+        }
+
+        actions
+    }
+
+    /// Actions legal on a `Rare` (yellow, up to 3P + 3S) item.
+    fn rare_actions(&self, pool: &ModPool, state: CraftState) -> Vec<CraftAction> {
+        let mut actions = Vec::new();
+        let has_omens = self.game == GameMode::Poe2
+            && self.spec.has_method(CraftingMethod::SinistralDextralOmens);
+
+        // --- 1. Exalted Orbs (Normal / Greater / Perfect, +/- Sinistral/Dextral, +/- Homogenising) ---
+        // Dominance pruning: apply Forgemarks/Bloodmark AFTER Exalting (not before), avoiding
+        // multiplying the open-slot Exalt graph across every `(forgemark_p, forgemark_s, mark_tier)` tuple.
+        let exalt_tiers: &[(CraftingMethod, &str, &str, u32)] = if state.has_unrevealed_marks() {
+            &[]
+        } else {
+            &[
+                (CraftingMethod::NormalExalt, "Exalted Orb", "exalted_orb", 0),
+                (
+                    CraftingMethod::GreaterExalt,
+                    "Greater Exalted Orb",
+                    "greater_exalted_orb",
+                    GREATER_ORB_ILVL_FLOOR,
+                ),
+                (
+                    CraftingMethod::PerfectExalt,
+                    "Perfect Exalted Orb",
+                    "perfect_exalted_orb",
+                    PERFECT_ORB_ILVL_FLOOR,
+                ),
+            ]
+        };
+
+        for &(method, label, price_key, floor) in exalt_tiers {
+            if !self.spec.has_method(method) {
+                continue;
+            }
+            let base_cost = self.prices.get_or(price_key, 0.0);
+            if base_cost <= 0.0 {
+                continue;
+            }
+
+            let mut side_variants: Vec<(Option<AffixSide>, String, f64)> =
+                vec![(None, String::new(), 0.0)];
+            if has_omens && state.open_p > 0 && state.open_s > 0 {
+                let sp = self.prices.get_or("omen_sinistral_exaltation", 0.0);
+                let ds = self.prices.get_or("omen_dextral_exaltation", 0.0);
+                if sp > 0.0 {
+                    side_variants.push((Some(AffixSide::Prefix), " + Sinistral".into(), sp));
+                }
+                if ds > 0.0 {
+                    side_variants.push((Some(AffixSide::Suffix), " + Dextral".into(), ds));
+                }
+            }
+
+            let homog_enabled = self.game == GameMode::Poe2
+                && self.spec.has_method(CraftingMethod::HomogenisingExalt);
+            let homog_cost = self.prices.get_or("omen_homogenising_exaltation", 0.0);
+            let active_tags = pool.goal.total_active_tags(&state);
+
+            for (side_opt, side_suffix, side_cost) in side_variants {
+                if let Some(trans) = self.build_exalt_transitions(pool, state, side_opt, floor, None)
+                {
+                    actions.push(CraftAction {
+                        name: format!("{label}{side_suffix}"),
+                        cost: base_cost + side_cost,
+                        kind: TransitionKind::Standard(trans),
+                        is_reset: false,
+                    });
+                }
+
+                if homog_enabled && homog_cost > 0.0 && active_tags != 0 {
+                    if let Some(trans) = self.build_exalt_transitions(
+                        pool,
+                        state,
+                        side_opt,
+                        floor,
+                        Some(active_tags),
+                    ) {
+                        actions.push(CraftAction {
+                            name: format!("{label}{side_suffix} + Homogenising"),
+                            cost: base_cost + side_cost + homog_cost,
+                            kind: TransitionKind::Standard(trans),
+                            is_reset: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        // --- 2. Orb of Annulment (+/- Sinistral/Dextral, + Omen of Light!) ---
+        // Dominance pruning: never Annul while holding unrevealed Forgemarks/Bloodmark (apply marks
+        // AFTER finishing Annul/Chaos so we don't multiply the Rare state graph 18x!).
+        if self.spec.has_method(CraftingMethod::Annul) && !state.has_unrevealed_marks() {
+            let annul_cost = self.prices.get_or("orb_of_annulment", 0.0);
+            if annul_cost > 0.0 {
+                // Omen of Light + Annul: 100% deterministically removes ONLY the Desecrated mod!
+                if self.game == GameMode::Poe2
+                    && self.spec.has_method(CraftingMethod::OmenOfLight)
+                    && state.has_desecrated()
+                {
+                    let light_cost = self.prices.get_or("omen_of_light", 0.0);
+                    if light_cost > 0.0
+                        && let Some(cleaned) = self.remove_desecrated_only(pool, state)
+                    {
+                        actions.push(CraftAction {
+                            name: "Orb of Annulment + Omen of Light".to_string(),
+                            cost: annul_cost + light_cost,
+                            kind: TransitionKind::Standard(vec![(cleaned, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                }
+
+                let mut variants: Vec<(Option<AffixSide>, String, f64)> =
+                    vec![(None, String::new(), 0.0)];
+                if has_omens {
+                    let sp = self.prices.get_or("omen_sinistral_annulment", 0.0);
+                    let ds = self.prices.get_or("omen_dextral_annulment", 0.0);
+                    if sp > 0.0 && state.filled_p() > 0 && state.filled_s() > 0 {
+                        variants.push((Some(AffixSide::Prefix), " + Sinistral".into(), sp));
+                    }
+                    if ds > 0.0 && state.filled_p() > 0 && state.filled_s() > 0 {
+                        variants.push((Some(AffixSide::Suffix), " + Dextral".into(), ds));
+                    }
+                }
+                for (side_opt, suffix, omen_cost) in variants {
+                    let trans = self.removal_distribution(pool, state, side_opt, false);
+                    if !trans.is_empty() {
+                        actions.push(CraftAction {
+                            name: format!("Orb of Annulment{suffix}"),
+                            cost: annul_cost + omen_cost,
+                            kind: TransitionKind::Standard(trans),
+                            is_reset: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        // --- 3. Chaos Orbs ---
+        // Dominance pruning: never Chaos/Whittle while holding unrevealed Forgemarks/Bloodmark.
+        if self.game == GameMode::Poe2 && !state.has_unrevealed_marks() {
+            let chaos_tiers: &[(CraftingMethod, &str, &str, u32)] = &[
+                (CraftingMethod::NormalChaos, "Chaos Orb", "chaos_orb", 0),
+                (
+                    CraftingMethod::GreaterChaos,
+                    "Greater Chaos Orb",
+                    "greater_chaos_orb",
+                    GREATER_ORB_ILVL_FLOOR,
+                ),
+                (
+                    CraftingMethod::PerfectChaos,
+                    "Perfect Chaos Orb",
+                    "perfect_chaos_orb",
+                    PERFECT_ORB_ILVL_FLOOR,
+                ),
+            ];
+            let whittle_enabled = self.spec.has_method(CraftingMethod::ChaosWhittling);
+            let whittle_cost = self.prices.get_or("omen_of_whittling", 0.0);
+
+            for &(method, label, price_key, floor) in chaos_tiers {
+                if !self.spec.has_method(method) {
+                    continue;
+                }
+                let base_cost = self.prices.get_or(price_key, 0.0);
+                if base_cost <= 0.0 {
+                    continue;
+                }
+
+                if let Some(trans) =
+                    self.build_poe2_chaos_transitions(pool, state, None, false, floor)
+                {
+                    actions.push(CraftAction {
+                        name: label.to_string(),
+                        cost: base_cost,
+                        kind: TransitionKind::Standard(trans),
+                        is_reset: false,
+                    });
+                }
+
+                if has_omens {
+                    let se = self.prices.get_or("omen_sinistral_erasure", 0.0);
+                    let de = self.prices.get_or("omen_dextral_erasure", 0.0);
+                    // Standalone Sinistral/Dextral Erasure (removes random Prefix or Suffix without Whittling)
+                    if se > 0.0 && state.filled_p() > 0 && state.filled_s() > 0 {
+                        if let Some(trans) = self.build_poe2_chaos_transitions(
+                            pool,
+                            state,
+                            Some(AffixSide::Prefix),
+                            false,
+                            floor,
+                        ) {
+                            actions.push(CraftAction {
+                                name: format!("{label} + Sinistral Erasure"),
+                                cost: base_cost + se,
+                                kind: TransitionKind::Standard(trans),
+                                is_reset: false,
+                            });
+                        }
+                    }
+                    if de > 0.0 && state.filled_p() > 0 && state.filled_s() > 0 {
+                        if let Some(trans) = self.build_poe2_chaos_transitions(
+                            pool,
+                            state,
+                            Some(AffixSide::Suffix),
+                            false,
+                            floor,
+                        ) {
+                            actions.push(CraftAction {
+                                name: format!("{label} + Dextral Erasure"),
+                                cost: base_cost + de,
+                                kind: TransitionKind::Standard(trans),
+                                is_reset: false,
+                            });
+                        }
+                    }
+                }
+
+                if whittle_enabled && whittle_cost > 0.0 {
+                    if let Some(trans) =
+                        self.build_poe2_chaos_transitions(pool, state, None, true, floor)
+                    {
+                        actions.push(CraftAction {
+                            name: format!("{label} + Whittling"),
+                            cost: base_cost + whittle_cost,
+                            kind: TransitionKind::Standard(trans),
+                            is_reset: false,
+                        });
+                    }
+                    if has_omens {
+                        let se = self.prices.get_or("omen_sinistral_erasure", 0.0);
+                        let de = self.prices.get_or("omen_dextral_erasure", 0.0);
+                        if se > 0.0 && state.filled_p() > 0 {
+                            if let Some(trans) = self.build_poe2_chaos_transitions(
+                                pool,
+                                state,
+                                Some(AffixSide::Prefix),
+                                true,
+                                floor,
+                            ) {
+                                actions.push(CraftAction {
+                                    name: format!("{label} + Whittling + Sinistral Erasure"),
+                                    cost: base_cost + whittle_cost + se,
+                                    kind: TransitionKind::Standard(trans),
+                                    is_reset: false,
+                                });
+                            }
+                        }
+                        if de > 0.0 && state.filled_s() > 0 {
+                            if let Some(trans) = self.build_poe2_chaos_transitions(
+                                pool,
+                                state,
+                                Some(AffixSide::Suffix),
+                                true,
+                                floor,
+                            ) {
+                                actions.push(CraftAction {
+                                    name: format!("{label} + Whittling + Dextral Erasure"),
+                                    cost: base_cost + whittle_cost + de,
+                                    kind: TransitionKind::Standard(trans),
+                                    is_reset: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        } else if self.spec.has_method(CraftingMethod::NormalChaos) {
+            let chaos_cost = self.prices.get_or("chaos_orb", 0.0);
+            if chaos_cost > 0.0 {
+                if let Some(trans) = self.build_poe1_reroll_transitions(pool, state, 4) {
+                    actions.push(CraftAction {
+                        name: "Chaos Orb (PoE1 Reroll)".to_string(),
+                        cost: chaos_cost,
+                        kind: TransitionKind::Standard(trans),
+                        is_reset: false,
+                    });
+                }
+            }
+        }
+
+        // --- 4. Fracturing Orb ---
+        // PoE2 1.0.0 rule (Conquerors of Wraeclast patch notes):
+        //   - Desecrated modifiers and unrevealed Forgemarks/Bloodmarks CANNOT be fractured!
+        //   - Fracturing Orbs require at least 4 *fracturable* modifiers and no existing fracture!
+        //   - Skip if a Bloodforged-only required target is still missing (fracturing locks out Bloodvials!).
+        let missing_bloodforged_req = (state.target_mask & pool.bloodforged_only_required_mask)
+            != pool.bloodforged_only_required_mask;
+        if self.spec.has_method(CraftingMethod::FracturingOrb)
+            && !state.has_any_fractured()
+            && !missing_bloodforged_req
+        {
+            let frac_cost = self.prices.get_or("fracturing_orb", 0.0);
+            let fracturable = if self.game == GameMode::Poe2 {
+                state.fracturable_mods()
+            } else {
+                state.total_mods()
+            };
+            if frac_cost > 0.0
+                && fracturable >= 4
+                && let Some(trans) = self.build_fracture_transitions(pool, state)
+            {
+                actions.push(CraftAction {
+                    name: "Fracturing Orb".to_string(),
+                    cost: frac_cost,
+                    kind: TransitionKind::Standard(trans),
+                    is_reset: false,
+                });
+            }
+        }
+
+        // --- 4b. PoE2 1.0.0 Decoupled Forgemarks (Normal / Greater lvl35+ / Perfect lvl50+),
+        //         Bloodmarks (Suffix-Only), and Varric's Reforging Bench! ---
+        // Supports:
+        //   1. Forgemark-Desecrate & Bloodmark-Desecrate loops (marking a bad Desecrated mod
+        //      strips the Desecrated tag immediately, unlocking a fresh Desecration without Omen of Light!).
+        //   2. Stacking multiple Forgemarks (+ 1 Bloodmark) before hitting the Reforging Bench.
+        //   3. Leaving a Bloodmark/Forgemark unrevealed while crafting or fracturing other slots.
+        //   4. Reforging at Varric's Bench -> simultaneously turns ALL unrevealed marks into permanently
+        //      Fractured mods (immune to Annul / Chaos / Perfect Essence / Whittling!).
+        if self.game == GameMode::Poe2 {
+            // A. Apply Forgemarks (Prefixes OR Suffixes; requires unfractured Rare!)
+            if !state.has_any_fractured() {
+                let fmark_tiers: &[(CraftingMethod, u8, &str, &str)] = &[
+                    (CraftingMethod::Forgemark, 1, "Forgemark", "forgemark"),
+                    (
+                        CraftingMethod::GreaterForgemark,
+                        2,
+                        "Greater Forgemark (Sanguine)",
+                        "greater_forgemark",
+                    ),
+                    (
+                        CraftingMethod::PerfectForgemark,
+                        3,
+                        "Perfect Forgemark (Sovereign)",
+                        "perfect_forgemark",
+                    ),
+                ];
+
+                let total_jp = state.junk_p_total(pool.goal.prefix_target_mask);
+                let unmk_jp = total_jp.saturating_sub(state.forgemark_p);
+                let total_js = state.junk_s_total(pool.goal.suffix_target_mask);
+                let unmk_js =
+                    total_js.saturating_sub(state.forgemark_s + u8::from(state.has_bloodmark));
+
+                let total_fmarks = state.forgemark_p + state.forgemark_s;
+                let has_p_targets = pool.goal.prefix_target_mask != 0;
+                let has_s_targets = pool.goal.suffix_target_mask != 0;
+
+                for &(method, tier, label, base_key) in fmark_tiers {
+                    if !self.spec.has_method(method) {
+                        continue;
+                    }
+                    // PoE2 1.0.0 rule: Base tier-1 Forgemarks (Crimson Iron / Scarlet Hide / Vermilion Gold)
+                    // have Maximum Item Level 64 and cannot be applied to ilvl 65+ items!
+                    if tier == 1 && pool.ilvl > 64 {
+                        continue;
+                    }
+                    if total_fmarks >= 2 {
+                        continue;
+                    }
+                    if state.mark_tier != 0 && state.mark_tier != tier {
+                        continue;
+                    }
+                    let slot_key = forgemark_price_key(&pool.base.tags, tier);
+                    let cost = self.prices.get_or(
+                        slot_key,
+                        if slot_key == "incurable_hide" {
+                            self.prices
+                                .get_or("refined_hide", self.prices.get_or(base_key, 0.0))
+                        } else {
+                            self.prices.get_or(base_key, 0.0)
+                        },
+                    );
+                    if cost <= 0.0 {
+                        continue;
+                    }
+
+                    // 1. Mark bad Desecrated Prefix -> strips Desecrated tag (Forgemark-Desecrate loop!)
+                    if let DesecratedSlot::JunkPrefix { is_low_ilvl } = state.desecrated
+                        && unmk_jp > 0
+                    {
+                        let mut next = state;
+                        next.desecrated = DesecratedSlot::None;
+                        next.forgemark_p += 1;
+                        next.mark_tier = tier;
+                        if is_low_ilvl {
+                            next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                        }
+                        let next = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        actions.push(CraftAction {
+                            name: format!("Apply {label} over Desecrated Prefix"),
+                            cost,
+                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                    // 2. Mark bad Desecrated Suffix -> strips Desecrated tag (Forgemark-Desecrate loop!)
+                    if let DesecratedSlot::JunkSuffix { is_low_ilvl } = state.desecrated
+                        && unmk_js > 0
+                    {
+                        let mut next = state;
+                        next.desecrated = DesecratedSlot::None;
+                        next.forgemark_s += 1;
+                        next.mark_tier = tier;
+                        if is_low_ilvl {
+                            next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                        }
+                        let next = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        actions.push(CraftAction {
+                            name: format!("Apply {label} over Desecrated Suffix"),
+                            cost,
+                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                    // 3. Mark unwanted Crafted Junk Prefix/Suffix -> frees 1-Crafted-Mod slot!
+                    if let CraftedSlot::JunkPrefix { is_low_ilvl } = state.crafted
+                        && unmk_jp > 0
+                    {
+                        let mut next = state;
+                        next.crafted = CraftedSlot::None;
+                        next.forgemark_p += 1;
+                        next.mark_tier = tier;
+                        if is_low_ilvl {
+                            next.junk_p_low = next.junk_p_low.saturating_sub(1);
+                        }
+                        let next = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        actions.push(CraftAction {
+                            name: format!("Apply {label} over Crafted Prefix"),
+                            cost,
+                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                    if let CraftedSlot::JunkSuffix { is_low_ilvl } = state.crafted
+                        && unmk_js > 0
+                    {
+                        let mut next = state;
+                        next.crafted = CraftedSlot::None;
+                        next.forgemark_s += 1;
+                        next.mark_tier = tier;
+                        if is_low_ilvl {
+                            next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                        }
+                        let next = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        actions.push(CraftAction {
+                            name: format!("Apply {label} over Crafted Suffix"),
+                            cost,
+                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                    // 4. Mark regular unmarked junk Prefix / Suffix
+                    let plain_jp = unmk_jp.saturating_sub(
+                        u8::from(matches!(state.desecrated, DesecratedSlot::JunkPrefix { .. }))
+                            + u8::from(matches!(state.crafted, CraftedSlot::JunkPrefix { .. })),
+                    );
+                    if plain_jp > 0 && has_p_targets {
+                        let mut next = state;
+                        next.forgemark_p += 1;
+                        next.mark_tier = tier;
+                        if next.junk_p_low > 0 {
+                            next.junk_p_low -= 1;
+                        }
+                        let next = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        actions.push(CraftAction {
+                            name: format!("Apply {label} (Prefix)"),
+                            cost,
+                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                    let plain_js = unmk_js.saturating_sub(
+                        u8::from(matches!(state.desecrated, DesecratedSlot::JunkSuffix { .. }))
+                            + u8::from(matches!(state.crafted, CraftedSlot::JunkSuffix { .. })),
+                    );
+                    if plain_js > 0 && has_s_targets {
+                        let mut next = state;
+                        next.forgemark_s += 1;
+                        next.mark_tier = tier;
+                        if next.junk_s_low > 0 {
+                            next.junk_s_low -= 1;
+                        }
+                        let next = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        actions.push(CraftAction {
+                            name: format!("Apply {label} (Suffix)"),
+                            cost,
+                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                }
+            }
+
+            // B. Apply Bloodvial (Strictly SUFFIX-ONLY, max 1 Bloodmark, unfractured Rare only!)
+            if self.spec.has_method(CraftingMethod::BloodvialReforge)
+                && !state.has_any_fractured()
+                && !state.has_bloodmark
+                && !pool.bloodforged_families.is_empty()
+            {
+                let (vial_label, price_key) = bloodvial_for_base(&pool.base.tags);
+                let vial_cost = self
+                    .prices
+                    .get_or(price_key, self.prices.get_or("bloodvial", 0.0));
+                let total_js = state.junk_s_total(pool.goal.suffix_target_mask);
+                let unmk_js = total_js.saturating_sub(state.forgemark_s);
+                if vial_cost > 0.0 && unmk_js > 0 {
+                    // 1. Bloodmark over bad Desecrated Suffix -> strips Desecrated tag (Bloodmark-Desecrate loop!)
+                    if let DesecratedSlot::JunkSuffix { is_low_ilvl } = state.desecrated {
+                        let mut next = state;
+                        next.desecrated = DesecratedSlot::None;
+                        next.has_bloodmark = true;
+                        if is_low_ilvl {
+                            next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                        }
+                        let next = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        actions.push(CraftAction {
+                            name: format!("Apply {vial_label} over Desecrated Suffix"),
+                            cost: vial_cost,
+                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                    // 2. Bloodmark over Crafted junk suffix
+                    if let CraftedSlot::JunkSuffix { is_low_ilvl } = state.crafted {
+                        let mut next = state;
+                        next.crafted = CraftedSlot::None;
+                        next.has_bloodmark = true;
+                        if is_low_ilvl {
+                            next.junk_s_low = next.junk_s_low.saturating_sub(1);
+                        }
+                        let next = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        actions.push(CraftAction {
+                            name: format!("Apply {vial_label} over Crafted Suffix"),
+                            cost: vial_cost,
+                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                    // 3. Bloodmark over regular unmarked junk suffix (only useful if a target is Bloodforged!)
+                    let has_bf_target = pool
+                        .bloodforged_families
+                        .iter()
+                        .any(|f| f.target_index.is_some());
+                    let plain_js = unmk_js.saturating_sub(
+                        u8::from(matches!(state.desecrated, DesecratedSlot::JunkSuffix { .. }))
+                            + u8::from(matches!(state.crafted, CraftedSlot::JunkSuffix { .. })),
+                    );
+                    if plain_js > 0 && has_bf_target {
+                        let mut next = state;
+                        next.has_bloodmark = true;
+                        if next.junk_s_low > 0 {
+                            next.junk_s_low -= 1;
+                        }
+                        let next = next.canonicalize(
+                            pool.goal.prefix_target_mask,
+                            pool.goal.suffix_target_mask,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        actions.push(CraftAction {
+                            name: format!("Apply {vial_label} (Bloodmark Suffix)"),
+                            cost: vial_cost,
+                            kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                            is_reset: false,
+                        });
+                    }
+                }
+            }
+
+            // C. Varric's Reforging Bench: simultaneously turns ALL unrevealed Forgemarks + Bloodmark
+            //    into permanently FRACTURED modifiers (cannot be removed by Annul / Chaos / Essence)!
+            //    (Skip reforging without a Bloodmark if a Bloodforged-only required target is missing.)
+            let bench_can_satisfy_bf = !missing_bloodforged_req || state.has_bloodmark;
+            if state.has_unrevealed_marks()
+                && bench_can_satisfy_bf
+                && let Some(trans) = self.build_reforging_bench_transitions(pool, state)
+            {
+                actions.push(CraftAction {
+                    name: "Reforging Bench (Reveal Marks -> Fractured)".to_string(),
+                    cost: 1e-5,
+                    kind: TransitionKind::Standard(trans),
+                    is_reset: false,
+                });
+            }
+
+            // D. PoE2 1.0.0 Elemental Resistance Fluxes (Blazing / Chilling / Crackling / Void Flux)
+            if self.spec.has_method(CraftingMethod::ResistanceFlux) {
+                self.push_resistance_flux_actions(pool, state, &mut actions);
+            }
+        }
+
+        // --- 5. Desecration / Well of Souls (Preserved floor 0 & Ancient floor 40, +/- Abyssal Echoes!) ---
+        let has_preserved_desec = self.spec.has_method(CraftingMethod::Desecration);
+        let has_ancient_desec = self.spec.has_method(CraftingMethod::AncientDesecration);
+        if self.game == GameMode::Poe2
+            && (has_preserved_desec || has_ancient_desec)
+            && !state.has_desecrated()
+        {
+            let sin_necro = self.prices.get_or("omen_sinistral_necromancy", 0.0);
+            let dex_necro = self.prices.get_or("omen_dextral_necromancy", 0.0);
+            let echo_enabled = self.spec.has_method(CraftingMethod::OmenOfAbyssalEchoes);
+            let echo_cost = self.prices.get_or("omen_of_abyssal_echoes", 0.0);
+
+            let mut bone_tiers: Vec<(&str, f64, u32)> = Vec::new();
+            if has_preserved_desec {
+                let slot_key = preserved_bone_price_key(&pool.base.tags);
+                let c = self
+                    .prices
+                    .get_or(slot_key, self.prices.get_or("abyssal_bone", 0.0));
+                if c > 0.0 {
+                    bone_tiers.push(("Desecrate", c, 0));
+                }
+            }
+            if has_ancient_desec {
+                let slot_key = ancient_bone_price_key(&pool.base.tags);
+                let c = self
+                    .prices
+                    .get_or(slot_key, self.prices.get_or("ancient_bone", 0.0));
+                if c > 0.0 {
+                    bone_tiers.push(("Ancient Desecrate", c, ANCIENT_BONE_ILVL_FLOOR));
+                }
+            }
+
+            for (desec_prefix, bone_cost, bone_floor) in bone_tiers {
+                for (side, open_side, other_open, necro_cost, side_label, necro_label) in [
+                    (
+                        AffixSide::Prefix,
+                        state.open_p,
+                        state.open_s,
+                        sin_necro,
+                        "Prefix",
+                        "Sinistral Necromancy",
+                    ),
+                    (
+                        AffixSide::Suffix,
+                        state.open_s,
+                        state.open_p,
+                        dex_necro,
+                        "Suffix",
+                        "Dextral Necromancy",
+                    ),
+                ] {
+                    if open_side == 0 {
+                        continue;
+                    }
+                    let draws = pool.reveal_3_distribution_abstract_with_floor(
+                        &state,
+                        side,
+                        bone_floor,
+                        self.track_whittling,
+                        self.track_homogenising,
+                    );
+                    if draws.is_empty() {
+                        continue;
+                    }
+                    let mapped = self.map_reveal_draws(pool, state, draws);
+                    let base_c = if other_open == 0 {
+                        bone_cost
+                    } else {
+                        bone_cost + necro_cost
+                    };
+                    let base_name = if other_open == 0 {
+                        format!("{desec_prefix} {side_label} (Well of Souls)")
+                    } else {
+                        format!("{desec_prefix} {side_label} + {necro_label}")
+                    };
+
+                    actions.push(CraftAction {
+                        name: base_name.clone(),
+                        cost: base_c,
+                        kind: TransitionKind::ChoiceReveal(mapped.clone()),
+                        is_reset: false,
+                    });
+
+                    if echo_enabled && echo_cost > 0.0 {
+                        actions.push(CraftAction {
+                            name: format!("{base_name} + Abyssal Echoes"),
+                            cost: base_c + echo_cost,
+                            kind: TransitionKind::ChoiceRevealWithReroll(mapped),
+                            is_reset: false,
+                        });
+                    }
+                }
+
+                // PoE2 6-mod Rare Desecration: removes 1 random non-fractured modifier and adds a
+                // Desecrated modifier on that SAME side (steerable with Sinistral/Dextral Necromancy)!
+                if state.open_p == 0 && state.open_s == 0 {
+                    let mut six_mod_variants: Vec<(Option<AffixSide>, String, f64)> = vec![(
+                        None,
+                        format!("{desec_prefix} 6-mod Swap (Well of Souls)"),
+                        bone_cost,
+                    )];
+                    if sin_necro > 0.0 {
+                        six_mod_variants.push((
+                            Some(AffixSide::Prefix),
+                            format!("{desec_prefix} 6-mod Prefix Swap + Sinistral Necromancy"),
+                            bone_cost + sin_necro,
+                        ));
+                    }
+                    if dex_necro > 0.0 {
+                        six_mod_variants.push((
+                            Some(AffixSide::Suffix),
+                            format!("{desec_prefix} 6-mod Suffix Swap + Dextral Necromancy"),
+                            bone_cost + dex_necro,
+                        ));
+                    }
+
+                    for (rem_side, label, cost) in six_mod_variants {
+                        let rem = self.removal_distribution(pool, state, rem_side, false);
+                        if rem.is_empty() {
+                            continue;
+                        }
+                        let mut merged_draws: HashMap<SmallVec<[CraftState; 3]>, f64> =
+                            HashMap::new();
+                        for (mid, p_rem) in &rem {
+                            let freed_side = if mid.open_p > 0 {
+                                AffixSide::Prefix
+                            } else {
+                                AffixSide::Suffix
+                            };
+                            let draws = pool.reveal_3_distribution_abstract_with_floor(
+                                mid,
+                                freed_side,
+                                bone_floor,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            );
+                            for (p_draw, offer) in self.map_reveal_draws(pool, *mid, draws) {
+                                *merged_draws.entry(offer).or_insert(0.0) += p_rem * p_draw;
+                            }
+                        }
+                        let combined_draws: Vec<(f64, SmallVec<[CraftState; 3]>)> =
+                            merged_draws.into_iter().map(|(o, p)| (p, o)).collect();
+                        if !combined_draws.is_empty() {
+                            actions.push(CraftAction {
+                                name: label.clone(),
+                                cost,
+                                kind: TransitionKind::ChoiceReveal(combined_draws.clone()),
+                                is_reset: false,
+                            });
+                            // Abyssal Echoes rerolls only the 3 Well of Souls choices (not which mod
+                            // was removed), so it is exact whenever the removed slot is deterministic.
+                            if echo_enabled && echo_cost > 0.0 && rem.len() == 1 {
+                                actions.push(CraftAction {
+                                    name: format!("{label} + Abyssal Echoes"),
+                                    cost: cost + echo_cost,
+                                    kind: TransitionKind::ChoiceRevealWithReroll(combined_draws),
+                                    is_reset: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- 5b. PoE1 Veiled Orb ---
+        if self.game == GameMode::Poe1
+            && self.spec.has_method(CraftingMethod::Poe1VeiledOrb)
+            && !state.has_desecrated()
+        {
+            let veiled_cost = self.prices.get_or("veiled_orb", 0.0);
+            if veiled_cost > 0.0 {
+                if state.open_p > 0 && (state.locks & LOCK_PREFIXES) == 0 {
+                    let draws = pool.reveal_3_distribution_abstract(
+                        &state,
+                        AffixSide::Prefix,
+                        false,
+                        false,
+                    );
+                    if !draws.is_empty() {
+                        actions.push(CraftAction {
+                            name: "Veiled Orb (Unveil Prefix)".to_string(),
+                            cost: veiled_cost,
+                            kind: TransitionKind::ChoiceReveal(
+                                self.map_reveal_draws(pool, state, draws),
+                            ),
+                            is_reset: false,
+                        });
+                    }
+                }
+                if state.open_s > 0 && (state.locks & LOCK_SUFFIXES) == 0 {
+                    let draws = pool.reveal_3_distribution_abstract(
+                        &state,
+                        AffixSide::Suffix,
+                        false,
+                        false,
+                    );
+                    if !draws.is_empty() {
+                        actions.push(CraftAction {
+                            name: "Veiled Orb (Unveil Suffix)".to_string(),
+                            cost: veiled_cost,
+                            kind: TransitionKind::ChoiceReveal(
+                                self.map_reveal_draws(pool, state, draws),
+                            ),
+                            is_reset: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        // --- 6. Essences on Rare Items ---
+        // - PoE2 Perfect/Corrupted Essences: ALWAYS remove 1 random non-fractured modifier first,
+        //   then add the guaranteed Essence modifier! Steerable via Omen of Sinistral/Dextral Crystallisation.
+        // - PoE2 Lesser/Normal/Greater Essences: CANNOT be used on Rare items (Magic -> Rare only!).
+        // - PoE1 Essences: wipe unlocked mods and roll guaranteed mod + 3 random mods.
+        if self.spec.has_method(CraftingMethod::Essence) {
+            let has_cryst = self.game == GameMode::Poe2
+                && self.spec.has_method(CraftingMethod::CrystallisationOmens);
+            let sin_cryst = self.prices.get_or("omen_sinistral_crystallisation", 0.0);
+            let dex_cryst = self.prices.get_or("omen_dextral_crystallisation", 0.0);
+
+            for ess in &self.essences {
+                let ess_cost = self.prices.get_or(&ess.price_key, 0.0);
+                if ess_cost <= 0.0 {
+                    continue;
+                }
+
+                match ess.behavior {
+                    EssenceBehavior::Poe2MagicUpgrade => {
+                        // Illegal on Rare items in PoE2!
+                        continue;
+                    }
+                    EssenceBehavior::Poe2PerfectSwap => {
+                        // PoE2 0.5+/1.0 rule: Essences apply a Crafted Modifier, and items can hold
+                        // at most ONE Crafted Modifier at a time (blocked if already crafted!).
+                        if state.has_crafted() {
+                            continue;
+                        }
+                        // Cannot apply if item already has this target mod group.
+                        if let Some(t_idx) = ess.target_index
+                            && (state.target_mask & (1 << t_idx)) != 0
+                        {
+                            continue;
+                        }
+                        if state.total_mods() == 0 {
+                            continue;
+                        }
+                        let side_open = match ess.side {
+                            AffixSide::Prefix => state.open_p > 0,
+                            AffixSide::Suffix => state.open_s > 0,
+                        };
+                        let outcome = match ess.target_index {
+                            Some(i) => RollOutcome::Target(i),
+                            None => RollOutcome::Junk {
+                                side: ess.side,
+                                is_low_ilvl: false,
+                                tag_mask: if self.track_homogenising { ess.tag_mask } else { 0 },
+                            },
+                        };
+
+                        // Build removal-side variants:
+                        // 1. Bare Perfect Essence: if target side is open, removes ANY non-fractured mod uniformly;
+                        //    if target side is full (3/3), must remove a mod on that side so the new mod fits.
+                        let mut variants: Vec<(Option<AffixSide>, String, f64)> = Vec::new();
+                        let bare_side = if side_open { None } else { Some(ess.side) };
+                        variants.push((bare_side, String::new(), 0.0));
+
+                        // 2. Omen of Sinistral Crystallisation (remove Prefix only)
+                        //    Legal if target side is Prefix OR target side has an open slot!
+                        if has_cryst
+                            && sin_cryst > 0.0
+                            && state.filled_p() > 0
+                            && (ess.side == AffixSide::Prefix || side_open)
+                        {
+                            variants.push((
+                                Some(AffixSide::Prefix),
+                                " + Sinistral Crystallisation".into(),
+                                sin_cryst,
+                            ));
+                        }
+
+                        // 3. Omen of Dextral Crystallisation (remove Suffix only)
+                        //    Legal if target side is Suffix OR target side has an open slot!
+                        if has_cryst
+                            && dex_cryst > 0.0
+                            && state.filled_s() > 0
+                            && (ess.side == AffixSide::Suffix || side_open)
+                        {
+                            variants.push((
+                                Some(AffixSide::Suffix),
+                                " + Dextral Crystallisation".into(),
+                                dex_cryst,
+                            ));
+                        }
+
+                        for (rem_side, suffix, omen_cost) in variants {
+                            let rem = self.removal_distribution(pool, state, rem_side, false);
+                            if rem.is_empty() {
+                                continue;
+                            }
+                            let trans: Vec<(CraftState, f64)> = rem
+                                .into_iter()
+                                .map(|(mid, p)| (self.apply_crafted_outcome(pool, mid, outcome), p))
+                                .collect();
+                            actions.push(CraftAction {
+                                name: format!("{}{suffix}", ess.name),
+                                cost: ess_cost + omen_cost,
+                                kind: TransitionKind::Standard(normalize_transitions(trans)),
+                                is_reset: false,
+                            });
+                        }
+                    }
+                    EssenceBehavior::Poe1Reroll => {
+                        let wiped = self.wipe_unlocked(pool, state, true);
+                        let has_open = match ess.side {
+                            AffixSide::Prefix => wiped.open_p > 0,
+                            AffixSide::Suffix => wiped.open_s > 0,
+                        };
+                        if has_open {
+                            let outcome = match ess.target_index {
+                                Some(i) => RollOutcome::Target(i),
+                                None => RollOutcome::Junk {
+                                    side: ess.side,
+                                    is_low_ilvl: false,
+                                    tag_mask: 0,
+                                },
+                            };
+                            let seeded = self.apply_roll_outcome(pool, wiped, outcome);
+                            if let Some(trans) = self.roll_n_random_mods(pool, seeded, 3) {
+                                actions.push(CraftAction {
+                                    name: format!("{} (PoE1 Reroll)", ess.name),
+                                    cost: ess_cost,
+                                    kind: TransitionKind::Standard(trans),
+                                    is_reset: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- 7. PoE1 Metamods & Scour ---
+        if self.game == GameMode::Poe1 && self.spec.has_method(CraftingMethod::Poe1Metamods) {
+            let meta_cost = self.prices.get_or("metamod_lock", 2.0);
+            if (state.locks & LOCK_PREFIXES) == 0 && state.open_s > 0 && state.filled_p() > 0 {
+                let mut next = state;
+                next.locks |= LOCK_PREFIXES;
+                next.open_s -= 1;
+                actions.push(CraftAction {
+                    name: "Bench: Prefixes Cannot Be Changed".to_string(),
+                    cost: meta_cost,
+                    kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                    is_reset: false,
+                });
+            }
+            if (state.locks & LOCK_SUFFIXES) == 0 && state.open_p > 0 && state.filled_s() > 0 {
+                let mut next = state;
+                next.locks |= LOCK_SUFFIXES;
+                next.open_p -= 1;
+                actions.push(CraftAction {
+                    name: "Bench: Suffixes Cannot Be Changed".to_string(),
+                    cost: meta_cost,
+                    kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                    is_reset: false,
+                });
+            }
+        }
+
+        if self.game == GameMode::Poe1 && self.spec.has_method(CraftingMethod::Poe1Scour) {
+            let scour_cost = self.prices.get_or("orb_of_scouring", 0.005);
+            let wiped = self.wipe_unlocked(pool, state, false);
+            if wiped != state {
+                actions.push(CraftAction {
+                    name: "Orb of Scouring".to_string(),
+                    cost: scour_cost,
+                    kind: TransitionKind::Standard(vec![(wiped, 1.0)]),
+                    is_reset: false,
+                });
+            }
+        }
+
+        actions
+    }
+
+    /// Push PoE2 Recombinator actions (combining current clean 1-mod target item with a bought donor base).
+    /// On failure, BOTH items are destroyed -> pay `restart_cost` (bundled into cost) and land on `restart_state`.
+    fn push_recombinator_actions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        actions: &mut Vec<CraftAction>,
+    ) {
+        let cur_t = state.target_mask.trailing_zeros() as usize;
+        let fee = self.prices.get_or("recombinator_fee", 0.05);
+        let omen_enabled = self.spec.has_method(CraftingMethod::OmenOfRecombination);
+        let omen_cost = self.prices.get_or("omen_of_recombination", 0.0);
+
+        for d in &self.donors {
+            if d.target_index == cur_t {
+                continue;
+            }
+            let base_p = d
+                .base_success_prob_override
+                .unwrap_or_else(|| pool.estimate_recombinator_prob(cur_t, d.target_index));
+
+            // Resulting CLEAN 2-mod item carrying ONLY (cur_t, donor.target_index) —
+            // all unselected junk mods are stripped by the PoE2 Recombinator!
+            // Magic if 1P+1S, Rare if 2P or 2S!
+            let clean_a = self.apply_roll_outcome(
+                pool,
+                CraftState::empty_rare(),
+                RollOutcome::Target(cur_t as u8),
+            );
+            let mut merged = self.apply_roll_outcome(
+                pool,
+                clean_a,
+                RollOutcome::Target(d.target_index as u8),
+            );
+            merged.rarity = if merged.filled_p() <= 1 && merged.filled_s() <= 1 {
+                ItemRarity::Magic
+            } else {
+                ItemRarity::Rare
+            };
+
+            // 1. Standard Recombinator
+            let fail_p = 1.0 - base_p;
+            let total_cost = d.cost + fee + fail_p * self.restart_cost;
+            actions.push(CraftAction {
+                name: format!("Recombine w/ {}", d.name),
+                cost: total_cost,
+                kind: TransitionKind::Standard(normalize_transitions(vec![
+                    (merged, base_p),
+                    (self.restart_state, fail_p),
+                ])),
+                is_reset: false,
+            });
+
+            // 2. Recombinator + Omen of Recombination (Lucky roll: 1 - (1 - p)^2!)
+            if omen_enabled && omen_cost > 0.0 {
+                let lucky_p = 1.0 - (1.0 - base_p).powi(2);
+                let lucky_fail = 1.0 - lucky_p;
+                let lucky_cost = d.cost + fee + omen_cost + lucky_fail * self.restart_cost;
+                actions.push(CraftAction {
+                    name: format!("Recombine w/ {} + Omen of Recomb", d.name),
+                    cost: lucky_cost,
+                    kind: TransitionKind::Standard(normalize_transitions(vec![
+                        (merged, lucky_p),
+                        (self.restart_state, lucky_fail),
+                    ])),
+                    is_reset: false,
+                });
+            }
+        }
+    }
+
+    fn build_exalt_transitions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        allowed_side: Option<AffixSide>,
+        orb_floor: u32,
+        homog_tags: Option<u8>,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        let dist = pool.roll_distribution_abstract(
+            &state,
+            allowed_side,
+            orb_floor,
+            homog_tags,
+            self.track_whittling,
+            self.track_homogenising,
+        );
+        if dist.is_empty() {
+            return None;
+        }
+        let raw: Vec<(CraftState, f64)> = dist
+            .into_iter()
+            .map(|(out, p)| (self.apply_roll_outcome(pool, state, out), p))
+            .collect();
+        Some(normalize_transitions(raw))
+    }
+
+    fn build_poe2_chaos_transitions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        remove_side: Option<AffixSide>,
+        whittle_lowest: bool,
+        orb_floor: u32,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        let rem_dist = self.removal_distribution(pool, state, remove_side, whittle_lowest);
+        if rem_dist.is_empty() {
+            return None;
+        }
+        let mut combined: HashMap<CraftState, f64> = HashMap::new();
+        for (mid_state, p_rem) in rem_dist {
+            let add_dist = pool.roll_distribution_abstract(
+                &mid_state,
+                None,
+                orb_floor,
+                None,
+                self.track_whittling,
+                self.track_homogenising,
+            );
+            for (out, p_add) in add_dist {
+                let next = self.apply_roll_outcome(pool, mid_state, out);
+                *combined.entry(next).or_insert(0.0) += p_rem * p_add;
+            }
+        }
+        if combined.is_empty() {
+            return None;
+        }
+        Some(normalize_transitions(combined.into_iter().collect()))
+    }
+
+    fn build_fracture_transitions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        // PoE2 1.0.0: Desecrated modifiers and unrevealed Forgemarks/Bloodmarks CANNOT be fractured!
+        // Crafted (Essence/Alloy) modifiers CAN be fractured, and retain their crafted slot permanently!
+        let exclude_special = self.game == GameMode::Poe2;
+        let mut choices: Vec<(CraftState, f64)> = Vec::new();
+        for (i, _) in pool.goal.targets.iter().enumerate() {
+            if (state.target_mask & (1 << i)) != 0 {
+                if exclude_special && state.desecrated == DesecratedSlot::Target(i as u8) {
+                    continue;
+                }
+                let mut next = state;
+                next.fractured.mark_target(i as u8);
+                choices.push((next, 1.0));
+            }
+        }
+        let non_frac_jp = if exclude_special {
+            u8::from(matches!(state.desecrated, DesecratedSlot::JunkPrefix { .. }))
+                + state.forgemark_p
+        } else {
+            0
+        };
+        let jp = state
+            .junk_p_total(pool.goal.prefix_target_mask)
+            .saturating_sub(non_frac_jp);
+        if jp > 0 {
+            let mut next = state;
+            next.fractured.junk_p = next.fractured.junk_p.saturating_add(1);
+            choices.push((next, jp as f64));
+        }
+        let non_frac_js = if exclude_special {
+            u8::from(matches!(state.desecrated, DesecratedSlot::JunkSuffix { .. }))
+                + state.forgemark_s
+                + u8::from(state.has_bloodmark)
+        } else {
+            0
+        };
+        let js = state
+            .junk_s_total(pool.goal.suffix_target_mask)
+            .saturating_sub(non_frac_js);
+        if js > 0 {
+            let mut next = state;
+            next.fractured.junk_s = next.fractured.junk_s.saturating_add(1);
+            choices.push((next, js as f64));
+        }
+        if choices.is_empty() {
+            None
+        } else {
+            Some(normalize_transitions(choices))
+        }
+    }
+
+    /// Resolve ALL unrevealed Forgemarks + Bloodmark simultaneously at Varric's Reforging Bench,
+    /// converting every mark into a permanently Fractured modifier!
+    fn build_reforging_bench_transitions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        let fmark_p = state.forgemark_p;
+        let fmark_s = state.forgemark_s;
+        let has_bmark = state.has_bloodmark;
+        let floor = match state.mark_tier {
+            3 => PERFECT_ORB_ILVL_FLOOR,
+            2 => GREATER_ORB_ILVL_FLOOR,
+            _ => 0,
+        };
+
+        // Free up the marked slots and clear the unrevealed mark flags before rolling replacements.
+        let mut base = state;
+        base.open_p += fmark_p;
+        base.open_s += fmark_s + u8::from(has_bmark);
+        base.forgemark_p = 0;
+        base.forgemark_s = 0;
+        base.mark_tier = 0;
+        base.has_bloodmark = false;
+        base = base.canonicalize(
+            pool.goal.prefix_target_mask,
+            pool.goal.suffix_target_mask,
+            self.track_whittling,
+            self.track_homogenising,
+        );
+
+        let mut current: HashMap<CraftState, f64> = HashMap::new();
+        current.insert(base, 1.0);
+
+        // 1. Resolve Prefix Forgemarks -> Fractured Prefixes (regular pool with Forgemark floor)
+        for _ in 0..fmark_p {
+            let mut next_map: HashMap<CraftState, f64> = HashMap::new();
+            for (st, prob) in current {
+                let dist = pool.roll_distribution_with_slots(
+                    &st,
+                    st.open_p,
+                    0,
+                    Some(AffixSide::Prefix),
+                    floor,
+                    None,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                if dist.is_empty() {
+                    *next_map.entry(st).or_insert(0.0) += prob;
+                } else {
+                    for (out, p) in dist {
+                        let mut ns = self.apply_roll_outcome(pool, st, out);
+                        match out {
+                            RollOutcome::Target(i) => ns.fractured.mark_target(i),
+                            RollOutcome::Junk { .. } => {
+                                ns.fractured.junk_p = ns.fractured.junk_p.saturating_add(1);
+                            }
+                        }
+                        *next_map.entry(ns).or_insert(0.0) += prob * p;
+                    }
+                }
+            }
+            current = next_map;
+        }
+
+        // 2. Resolve Suffix Forgemarks -> Fractured Suffixes (regular pool with Forgemark floor)
+        for _ in 0..fmark_s {
+            let mut next_map: HashMap<CraftState, f64> = HashMap::new();
+            for (st, prob) in current {
+                let dist = pool.roll_distribution_with_slots(
+                    &st,
+                    0,
+                    st.open_s,
+                    Some(AffixSide::Suffix),
+                    floor,
+                    None,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                if dist.is_empty() {
+                    *next_map.entry(st).or_insert(0.0) += prob;
+                } else {
+                    for (out, p) in dist {
+                        let mut ns = self.apply_roll_outcome(pool, st, out);
+                        match out {
+                            RollOutcome::Target(i) => ns.fractured.mark_target(i),
+                            RollOutcome::Junk { .. } => {
+                                ns.fractured.junk_s = ns.fractured.junk_s.saturating_add(1);
+                            }
+                        }
+                        *next_map.entry(ns).or_insert(0.0) += prob * p;
+                    }
+                }
+            }
+            current = next_map;
+        }
+
+        // 3. Resolve Bloodmark -> Fractured Bloodforged Suffix (exclusive Bloodforged pool, lvl 65+)
+        if has_bmark {
+            let mut next_map: HashMap<CraftState, f64> = HashMap::new();
+            for (st, prob) in current {
+                let dist = pool.bloodforged_suffix_distribution(
+                    &st,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                if dist.is_empty() {
+                    *next_map.entry(st).or_insert(0.0) += prob;
+                } else {
+                    for (out, p) in dist {
+                        let mut ns = self.apply_roll_outcome(pool, st, out);
+                        match out {
+                            RollOutcome::Target(i) => ns.fractured.mark_target(i),
+                            RollOutcome::Junk { .. } => {
+                                ns.fractured.junk_s = ns.fractured.junk_s.saturating_add(1);
+                            }
+                        }
+                        *next_map.entry(ns).or_insert(0.0) += prob * p;
+                    }
+                }
+            }
+            current = next_map;
+        }
+
+        if current.is_empty() {
+            None
+        } else {
+            Some(normalize_transitions(current.into_iter().collect()))
+        }
+    }
+
+    /// PoE2 1.0.0 Elemental Resistance Fluxes (Blazing / Chilling / Crackling / Void Flux):
+    /// transforms 1 random eligible elemental resistance suffix into the target resistance type
+    /// (cannot create duplicates!).
+    fn push_resistance_flux_actions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        actions: &mut Vec<CraftAction>,
+    ) {
+        let flux_specs: &[(&str, &str, &str, &[&str])] = &[
+            (
+                "FireResistance",
+                "Blazing Flux",
+                "blazing_flux",
+                &["ColdResistance", "LightningResistance"],
+            ),
+            (
+                "ColdResistance",
+                "Chilling Flux",
+                "chilling_flux",
+                &["FireResistance", "LightningResistance"],
+            ),
+            (
+                "LightningResistance",
+                "Crackling Flux",
+                "crackling_flux",
+                &["FireResistance", "ColdResistance"],
+            ),
+            (
+                "ChaosResistance",
+                "Void Flux",
+                "void_flux",
+                &["FireResistance", "ColdResistance", "LightningResistance"],
+            ),
+        ];
+
+        for &(dest_group, label, price_key, src_groups) in flux_specs {
+            let cost = self.prices.get_or(price_key, 0.0);
+            if cost <= 0.0 {
+                continue;
+            }
+            let Some((dest_idx, _)) = pool
+                .goal
+                .targets
+                .iter()
+                .enumerate()
+                .find(|(_, t)| t.group == dest_group && t.side == AffixSide::Suffix)
+            else {
+                continue;
+            };
+            // Cannot create duplicate resistance type!
+            if (state.target_mask & (1 << dest_idx)) != 0 {
+                continue;
+            }
+
+            // Case 1: Convert an existing unfractured, non-required source resistance target -> dest_idx
+            for (src_idx, t) in pool.goal.targets.iter().enumerate() {
+                if (state.target_mask & (1 << src_idx)) != 0
+                    && !state.fractured.has_target(src_idx as u8)
+                    && src_groups.contains(&t.group.as_str())
+                {
+                    let mut next = state;
+                    next.target_mask &= !(1 << src_idx);
+                    next.target_mask |= 1 << dest_idx;
+                    if next.desecrated == DesecratedSlot::Target(src_idx as u8) {
+                        next.desecrated = DesecratedSlot::Target(dest_idx as u8);
+                    }
+                    if next.crafted == CraftedSlot::Target(src_idx as u8) {
+                        next.crafted = CraftedSlot::Target(dest_idx as u8);
+                    }
+                    actions.push(CraftAction {
+                        name: format!("{label} ({} -> {dest_group})", t.group),
+                        cost,
+                        kind: TransitionKind::Standard(vec![(next, 1.0)]),
+                        is_reset: false,
+                    });
+                }
+            }
+        }
+    }
+
+    fn map_reveal_draws(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        draws: Vec<(f64, Vec<RollOutcome>)>,
+    ) -> Vec<(f64, SmallVec<[CraftState; 3]>)> {
+        draws
+            .into_iter()
+            .map(|(p, outs)| {
+                let mut states = SmallVec::new();
+                for o in outs {
+                    let s = self.apply_desecrated_outcome(pool, state, o);
+                    if !states.contains(&s) {
+                        states.push(s);
+                    }
+                }
+                (p, states)
+            })
+            .collect()
+    }
+
+    /// PoE1 wipe of all unlocked, non-fractured modifiers.
+    fn wipe_unlocked(&self, pool: &ModPool, state: CraftState, ignore_locks: bool) -> CraftState {
+        let keep_p = !ignore_locks && (state.locks & LOCK_PREFIXES) != 0;
+        let keep_s = !ignore_locks && (state.locks & LOCK_SUFFIXES) != 0;
+
+        let mut next = CraftState::empty_rare();
+        next.fractured = state.fractured;
+        next.desecrated = DesecratedSlot::None;
+
+        for (i, t) in pool.goal.targets.iter().enumerate() {
+            if state.fractured.has_target(i as u8) {
+                next.target_mask |= 1 << i;
+                match t.side {
+                    AffixSide::Prefix => next.open_p = next.open_p.saturating_sub(1),
+                    AffixSide::Suffix => next.open_s = next.open_s.saturating_sub(1),
+                }
+            }
+        }
+        next.open_p = next.open_p.saturating_sub(state.fractured.junk_p);
+        next.open_s = next.open_s.saturating_sub(state.fractured.junk_s);
+
+        if keep_p {
+            let kept_p_targets = state.target_mask & pool.goal.prefix_target_mask;
+            next.target_mask |= kept_p_targets;
+            next.open_p = state.open_p + state.metamod_p_count();
+        }
+        if keep_s {
+            let kept_s_targets = state.target_mask & pool.goal.suffix_target_mask;
+            next.target_mask |= kept_s_targets;
+            next.open_s = state.open_s + state.metamod_s_count();
+        }
+
+        next.canonicalize(
+            pool.goal.prefix_target_mask,
+            pool.goal.suffix_target_mask,
+            self.track_whittling,
+            self.track_homogenising,
+        )
+    }
+
+    fn build_poe1_reroll_transitions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        target_total_mods: u8,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        let wiped = self.wipe_unlocked(pool, state, false);
+        let rolls_needed = target_total_mods.saturating_sub(wiped.total_mods()).max(1);
+        self.roll_n_random_mods(pool, wiped, rolls_needed)
+    }
+
+    fn roll_n_random_mods(
+        &self,
+        pool: &ModPool,
+        start: CraftState,
+        n: u8,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        let mut current: HashMap<CraftState, f64> = HashMap::new();
+        current.insert(start, 1.0);
+        for _ in 0..n {
+            let mut next_map: HashMap<CraftState, f64> = HashMap::new();
+            for (st, prob) in current {
+                let dist = pool.roll_distribution_abstract(
+                    &st,
+                    None,
+                    0,
+                    None,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                if dist.is_empty() {
+                    *next_map.entry(st).or_insert(0.0) += prob;
+                } else {
+                    for (out, p) in dist {
+                        let ns = self.apply_roll_outcome(pool, st, out);
+                        *next_map.entry(ns).or_insert(0.0) += prob * p;
+                    }
+                }
+            }
+            current = next_map;
+        }
+        if current.is_empty() {
+            None
+        } else {
+            Some(normalize_transitions(current.into_iter().collect()))
+        }
+    }
+}
+
+pub fn forgemark_price_key(tags: &[String], tier: u8) -> &'static str {
+    let is_weapon = tags
+        .iter()
+        .any(|t| t == "weapon" || t == "one_hand_weapon" || t == "two_hand_weapon" || t == "quiver");
+    let is_jewellery = tags.iter().any(|t| t == "ring" || t == "amulet");
+    let is_armour = tags
+        .iter()
+        .any(|t| t == "armour" || t == "body_armour" || t == "belt" || t == "shield");
+    match (tier, is_weapon, is_jewellery, is_armour) {
+        (3, true, _, _) => "sovereign_iron",
+        (2, true, _, _) => "sanguine_iron",
+        (1, true, _, _) => "crimson_iron",
+        (3, _, true, _) => "eternal_gold",
+        (2, _, true, _) => "refined_gold",
+        (1, _, true, _) => "vermilion_gold",
+        (3, _, _, true) => "undying_hide",
+        (2, _, _, true) => "incurable_hide",
+        (1, _, _, true) => "scarlet_hide",
+        (3, _, _, _) => "perfect_forgemark",
+        (2, _, _, _) => "greater_forgemark",
+        _ => "forgemark",
+    }
+}
+
+pub fn preserved_bone_price_key(tags: &[String]) -> &'static str {
+    if tags
+        .iter()
+        .any(|t| t == "weapon" || t == "one_hand_weapon" || t == "two_hand_weapon" || t == "quiver")
+    {
+        "preserved_jawbone"
+    } else if tags.iter().any(|t| t == "ring" || t == "amulet") {
+        "preserved_collarbone"
+    } else if tags
+        .iter()
+        .any(|t| t == "armour" || t == "body_armour" || t == "gloves" || t == "belt" || t == "shield")
+    {
+        "preserved_rib"
+    } else {
+        "abyssal_bone"
+    }
+}
+
+pub fn ancient_bone_price_key(tags: &[String]) -> &'static str {
+    if tags
+        .iter()
+        .any(|t| t == "weapon" || t == "one_hand_weapon" || t == "two_hand_weapon" || t == "quiver")
+    {
+        "ancient_jawbone"
+    } else if tags.iter().any(|t| t == "ring" || t == "amulet") {
+        "ancient_collarbone"
+    } else if tags
+        .iter()
+        .any(|t| t == "armour" || t == "body_armour" || t == "gloves" || t == "belt" || t == "shield")
+    {
+        "ancient_rib"
+    } else {
+        "ancient_bone"
+    }
+}
+
+pub fn bloodvial_for_base(tags: &[String]) -> (&'static str, &'static str) {
+    if tags
+        .iter()
+        .any(|t| t == "weapon" || t == "one_hand_weapon" || t == "two_hand_weapon" || t == "quiver")
+    {
+        ("Bloodvial of Komaki", "bloodvial_weapon")
+    } else if tags.iter().any(|t| t == "ring" || t == "amulet") {
+        ("Bloodvial of Rithva", "bloodvial_jewellery")
+    } else if tags
+        .iter()
+        .any(|t| t == "armour" || t == "body_armour" || t == "belt" || t == "shield")
+    {
+        ("Bloodvial of Eldra", "bloodvial_armour")
+    } else {
+        ("Bloodvial", "bloodvial")
+    }
+}
+
+pub fn normalize_transitions(raw: Vec<(CraftState, f64)>) -> Vec<(CraftState, f64)> {
+    let mut merged: HashMap<CraftState, f64> = HashMap::new();
+    let mut total = 0.0;
+    for (s, w) in raw {
+        if w > 0.0 {
+            *merged.entry(s).or_insert(0.0) += w;
+            total += w;
+        }
+    }
+    if total <= 0.0 {
+        return Vec::new();
+    }
+    let mut out: Vec<(CraftState, f64)> = merged
+        .into_iter()
+        .map(|(s, w)| (s, w / total))
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}

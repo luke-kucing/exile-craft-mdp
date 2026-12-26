@@ -1,0 +1,8 @@
+{
+  "Metadata/Items/Armours/BodyArmours/BodyInt16": {
+    "domain": "item",
+    "item_class": "Body Armour",
+    "name": "Vile Robe",
+    "tags": ["int_armour", "body_armour", "armour", "default"]
+  }
+}

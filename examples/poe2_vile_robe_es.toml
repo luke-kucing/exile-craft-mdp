@@ -1,0 +1,98 @@
+game = "poe2"
+base_item = "Vile Robe"
+ilvl = 84
+
+enabled_methods = [
+  "transmute_augment",
+  "greater_transmute_augment",
+  "perfect_transmute_augment",
+  "regal",
+  "greater_regal",
+  "perfect_regal",
+  "alchemy",
+  "normal_exalt",
+  "greater_exalt",
+  "perfect_exalt",
+  "annul",
+  "normal_chaos",
+  "greater_chaos",
+  "perfect_chaos",
+  "sinistral_dextral_omens",
+  "chaos_whittling",
+  "fracturing_orb",
+  "desecration",
+  "omen_of_abyssal_echoes",
+  "omen_of_light",
+  "restart_from_base",
+]
+
+[[buy_in_bases]]
+name = "Clean Normal ilvl84 Vile Robe"
+cost = 0.20
+rarity = "normal"
+initial_mods = []
+
+[[buy_in_bases]]
+name = "Magic T1 Flat ES Vile Robe"
+cost = 1.50
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "BaseLocalDefences"
+side = "prefix"
+tier_max = 1
+
+[[buy_in_bases]]
+name = "Magic T1 %ES Vile Robe"
+cost = 2.00
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "DefencesPercent"
+side = "prefix"
+tier_max = 1
+
+[[buy_in_bases]]
+name = "Fractured T1 Flat ES Vile Robe"
+cost = 14.0
+rarity = "rare"
+[[buy_in_bases.initial_mods]]
+group = "BaseLocalDefences"
+side = "prefix"
+tier_max = 1
+fractured = true
+
+[[buy_in_bases]]
+name = "Fractured T1 %ES Vile Robe"
+cost = 18.0
+rarity = "rare"
+[[buy_in_bases.initial_mods]]
+group = "DefencesPercent"
+side = "prefix"
+tier_max = 1
+fractured = true
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "BaseLocalDefences"
+side = "prefix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "DefencesPercent"
+side = "prefix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "HybridEnergyShield"
+side = "prefix"
+tier_max = 1
+
+[risk]
+budget = 25.0
+budget_buckets = 120
+risk_aversion_lambda = 0.05
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 15

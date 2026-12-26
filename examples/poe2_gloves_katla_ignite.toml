@@ -1,0 +1,57 @@
+# PoE2 1.0.0 Katla's Gloom Gloves: T1-T2 Ignite Magnitude (20-50%) + T1-T2 Ailment Magnitude (20-32%)
+# Prerequisite: ilvl 75+ (82 ideal) single-defense Gloves with socket-bound Katla's Gloom rune!
+game = "poe2"
+base_item = "Sirenscale Gloves (Katla's Gloom)"
+ilvl = 82
+
+enabled_methods = [
+  "transmute_augment",
+  "greater_transmute_augment",
+  "perfect_transmute_augment",
+  "regal",
+  "greater_regal",
+  "perfect_regal",
+  "alchemy",
+  "normal_exalt",
+  "greater_exalt",
+  "perfect_exalt",
+  "annul",
+  "normal_chaos",
+  "greater_chaos",
+  "perfect_chaos",
+  "sinistral_dextral_omens",
+  "chaos_whittling",
+  "fracturing_orb",
+  "desecration",
+  "omen_of_abyssal_echoes",
+  "omen_of_light",
+  "restart_from_base",
+]
+
+[[buy_in_bases]]
+name = "Clean ilvl82 Gloves + Katla's Gloom (~11c = 0.40d)"
+cost = 0.40
+rarity = "normal"
+initial_mods = []
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "IgniteMagnitude"
+side = "prefix"
+tier_max = 2
+
+[[goal.all_of]]
+group = "AilmentMagnitude"
+side = "prefix"
+tier_max = 2
+
+[risk]
+budget = 15.0
+budget_buckets = 100
+risk_aversion_lambda = 0.05
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 0

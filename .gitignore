@@ -1,0 +1,11 @@
+/target
+/app/node_modules
+/app/dist
+/app/src-tauri/target
+/app/src-tauri/gen
+/data/live/base_items.json
+/data/live/mods.json
+/data/live/essences.json
+/data/live/prices_*.json
+*.swp
+.DS_Store

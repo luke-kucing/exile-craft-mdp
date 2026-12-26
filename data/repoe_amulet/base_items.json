@@ -1,0 +1,8 @@
+{
+  "Metadata/Items/Amulets/SolarAmulet": {
+    "domain": "item",
+    "item_class": "Amulet",
+    "name": "Solar Amulet",
+    "tags": ["amulet", "solar_amulet", "default"]
+  }
+}

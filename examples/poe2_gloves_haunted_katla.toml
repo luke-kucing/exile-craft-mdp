@@ -1,0 +1,79 @@
+# PoE2 1.0.0 Fractured Haunted + Katla's Gloom Gloves -> Ignite Mag + Ailment Mag (T1-T2)
+# Exact live Dec 23/24 prices!
+game = "poe2"
+base_item = "Sirenscale Gloves (Katla's Gloom)"
+ilvl = 82
+
+enabled_methods = [
+  "normal_exalt",
+  "greater_exalt",
+  "perfect_exalt",
+  "annul",
+  "normal_chaos",
+  "greater_chaos",
+  "perfect_chaos",
+  "sinistral_dextral_omens",
+  "chaos_whittling",
+  "desecration",
+  "omen_of_abyssal_echoes",
+  "omen_of_light",
+  "restart_from_base",
+]
+
+[[buy_in_bases]]
+name = "Fractured Haunted 4-mod 2P/2S (base 2.00d)"
+cost = 2.00
+rarity = "rare"
+[[buy_in_bases.initial_mods]]
+group = "BloodforgedHaunted"
+side = "suffix"
+tier_max = 1
+fractured = true
+[[buy_in_bases.initial_mods]]
+group = "IncreasedAccuracy"
+side = "suffix"
+tier_max = 2
+[[buy_in_bases.initial_mods]]
+group = "IncreasedLife"
+side = "prefix"
+tier_max = 2
+[[buy_in_bases.initial_mods]]
+group = "IncreasedMana"
+side = "prefix"
+tier_max = 2
+
+[[buy_in_bases]]
+name = "Fractured Haunted Annulled to 2-mod 1P/1S (2.00d + 2x9c Annul)"
+cost = 2.64
+rarity = "rare"
+[[buy_in_bases.initial_mods]]
+group = "BloodforgedHaunted"
+side = "suffix"
+tier_max = 1
+fractured = true
+[[buy_in_bases.initial_mods]]
+group = "IncreasedLife"
+side = "prefix"
+tier_max = 2
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "IgniteMagnitude"
+side = "prefix"
+tier_max = 2
+
+[[goal.all_of]]
+group = "AilmentMagnitude"
+side = "prefix"
+tier_max = 2
+
+[risk]
+budget = 15.0
+budget_buckets = 100
+risk_aversion_lambda = 0.05
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 0

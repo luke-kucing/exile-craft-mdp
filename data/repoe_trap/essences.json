@@ -1,0 +1,47 @@
+{
+  "Greater Essence of Abrasion": {
+    "name": "Greater Essence of Abrasion",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Trap": "GreaterEssenceFlatPhys",
+      "trap": "GreaterEssenceFlatPhys"
+    }
+  },
+  "Perfect Essence of Abrasion": {
+    "name": "Perfect Essence of Abrasion",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Trap": "PerfectEssenceExtraPhys",
+      "trap": "PerfectEssenceExtraPhys"
+    }
+  },
+  "Greater Essence of Haste": {
+    "name": "Greater Essence of Haste",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Trap": "GreaterEssenceAttackSpeed",
+      "trap": "GreaterEssenceAttackSpeed"
+    }
+  },
+  "Perfect Essence of Battle": {
+    "name": "Perfect Essence of Battle",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Trap": "PerfectEssenceBattle",
+      "trap": "PerfectEssenceBattle"
+    }
+  },
+  "Celestial Alloy": {
+    "name": "Celestial Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Trap": "CelestialAlloyCrit",
+      "trap": "CelestialAlloyCrit"
+    }
+  }
+}

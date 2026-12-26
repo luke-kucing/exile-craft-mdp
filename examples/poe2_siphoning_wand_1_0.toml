@@ -1,0 +1,102 @@
+# Path of Exile 2 Patch 1.0.0 (Conquerors of Wraeclast) Endgame Wand
+# In 1.0.0, Wand Spell Skill Levels moved from Suffix -> Prefix and cap at +3!
+game = "poe2"
+base_item = "Siphoning Wand"
+ilvl = 82
+
+enabled_methods = [
+  "transmute_augment",
+  "greater_transmute_augment",
+  "perfect_transmute_augment",
+  "regal",
+  "greater_regal",
+  "perfect_regal",
+  "alchemy",
+  "normal_exalt",
+  "greater_exalt",
+  "perfect_exalt",
+  "annul",
+  "normal_chaos",
+  "greater_chaos",
+  "perfect_chaos",
+  "sinistral_dextral_omens",
+  "chaos_whittling",
+  "fracturing_orb",
+  "bloodvial_reforge",
+  "desecration",
+  "omen_of_abyssal_echoes",
+  "omen_of_light",
+  "essence",
+  "crystallisation_omens",
+  "restart_from_base",
+]
+
+essences = [
+  "Perfect Essence of Sorcery",
+]
+
+[[buy_in_bases]]
+name = "Clean Normal ilvl82 Siphoning Wand"
+cost = 0.15
+rarity = "normal"
+initial_mods = []
+
+[[buy_in_bases]]
+name = "Magic +3 Lightning Wand (1.0 prefix cap)"
+cost = 4.5
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "LightningSpellLevel"
+side = "prefix"
+tier_max = 1
+
+[[buy_in_bases]]
+name = "Magic T1 Spell Dmg Wand"
+cost = 1.8
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "SpellDamage"
+side = "prefix"
+tier_max = 1
+
+[[buy_in_bases]]
+name = "Fractured +3 Lightning Wand"
+cost = 24.0
+rarity = "rare"
+[[buy_in_bases.initial_mods]]
+group = "LightningSpellLevel"
+side = "prefix"
+tier_max = 1
+fractured = true
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "LightningSpellLevel"
+side = "prefix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "SpellDamage"
+side = "prefix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "GainExtraLightning"
+side = "prefix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "CastSpeed"
+side = "suffix"
+tier_max = 1
+
+[risk]
+budget = 35.0
+budget_buckets = 120
+risk_aversion_lambda = 0.03
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 10

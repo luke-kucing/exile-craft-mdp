@@ -1,0 +1,234 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  BaseItemCatalogEntry,
+  BaseModsResponse,
+  CraftSpec,
+  GameMode,
+  NextResponse,
+  OverlayStatus,
+  PresetSummary,
+  PriceSnapshot,
+  ProfitScanResponse,
+  ProfitScanTarget,
+  SolveResponse,
+} from "../types";
+
+export function isTauriDesktop(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+async function httpJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error(data?.error || `HTTP ${resp.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  async getPresets(): Promise<PresetSummary[]> {
+    if (isTauriDesktop()) return invoke<PresetSummary[]>("get_presets");
+    return httpJson<PresetSummary[]>("/api/presets");
+  },
+
+  async getBases(): Promise<BaseItemCatalogEntry[]> {
+    if (isTauriDesktop()) return invoke<BaseItemCatalogEntry[]>("get_bases");
+    return httpJson<BaseItemCatalogEntry[]>("/api/bases");
+  },
+
+  async inspectBaseMods(
+    base_item: string,
+    ilvl: number,
+    repoe_dir?: string
+  ): Promise<BaseModsResponse> {
+    if (isTauriDesktop()) {
+      return invoke<BaseModsResponse>("inspect_base_mods", {
+        baseItem: base_item,
+        ilvl,
+        repoeDir: repoe_dir ?? null,
+      });
+    }
+    return httpJson<BaseModsResponse>("/api/base-mods", {
+      method: "POST",
+      body: JSON.stringify({ base_item, ilvl, repoe_dir }),
+    });
+  },
+
+  async getPrices(): Promise<PriceSnapshot> {
+    if (isTauriDesktop()) return invoke<PriceSnapshot>("get_prices");
+    return httpJson<PriceSnapshot>("/api/prices");
+  },
+
+  async updatePrice(key: string, value: number): Promise<PriceSnapshot> {
+    if (isTauriDesktop()) return invoke<PriceSnapshot>("update_price", { key, value });
+    return httpJson<PriceSnapshot>("/api/prices/update", {
+      method: "POST",
+      body: JSON.stringify({ key, value }),
+    });
+  },
+
+  async syncLivePrices(params: {
+    game: GameMode;
+    league: string;
+    price_source?: string;
+    force?: boolean;
+  }): Promise<PriceSnapshot> {
+    const req = {
+      game: params.game,
+      league: params.league,
+      price_source: params.price_source ?? "auto",
+      force: params.force ?? true,
+    };
+    if (isTauriDesktop()) return invoke<PriceSnapshot>("sync_live_prices", { req });
+    return httpJson<PriceSnapshot>("/api/prices/sync", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  },
+
+  async solveCraft(params: {
+    spec: CraftSpec;
+    repoe_dir?: string;
+    budget?: number;
+    max_policy_rows?: number;
+    include_analytics?: boolean;
+    max_states_override?: number;
+  }): Promise<SolveResponse> {
+    const req = {
+      spec: params.spec,
+      repoe_dir: params.repoe_dir ?? null,
+      budget: params.budget ?? null,
+      max_policy_rows: params.max_policy_rows ?? 24,
+      include_analytics: params.include_analytics ?? true,
+      max_states_override: params.max_states_override ?? null,
+    };
+    if (isTauriDesktop()) return invoke<SolveResponse>("solve_craft", { req });
+    return httpJson<SolveResponse>("/api/solve", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  },
+
+  async adviseNext(params: {
+    spec: CraftSpec;
+    repoe_dir?: string;
+    item_text: string;
+  }): Promise<NextResponse> {
+    const req = {
+      spec: params.spec,
+      repoe_dir: params.repoe_dir ?? null,
+      item_text: params.item_text,
+    };
+    if (isTauriDesktop()) return invoke<NextResponse>("advise_next", { req });
+    return httpJson<NextResponse>("/api/next", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  },
+
+  async profitScan(params: {
+    targets: ProfitScanTarget[];
+    max_states?: number;
+  }): Promise<ProfitScanResponse> {
+    const req = {
+      targets: params.targets,
+      max_states: params.max_states ?? 12000,
+    };
+    if (isTauriDesktop()) return invoke<ProfitScanResponse>("profit_scan", { req });
+    return httpJson<ProfitScanResponse>("/api/profit-scan", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  },
+
+  async specToToml(spec: CraftSpec): Promise<string> {
+    if (isTauriDesktop()) return invoke<string>("spec_to_toml", { spec });
+    const res = await httpJson<{ toml: string }>("/api/spec/to-toml", {
+      method: "POST",
+      body: JSON.stringify(spec),
+    });
+    return res.toml;
+  },
+
+  async specFromToml(toml: string): Promise<CraftSpec> {
+    if (isTauriDesktop()) return invoke<CraftSpec>("spec_from_toml", { toml });
+    return httpJson<CraftSpec>("/api/spec/from-toml", {
+      method: "POST",
+      body: JSON.stringify({ toml }),
+    });
+  },
+
+  // Desktop / Overlay controls
+  async toggleOverlay(): Promise<boolean> {
+    if (!isTauriDesktop()) return false;
+    return invoke<boolean>("toggle_overlay");
+  },
+
+  async setOverlayClickthrough(ignore: boolean): Promise<void> {
+    if (!isTauriDesktop()) return;
+    return invoke<void>("set_overlay_clickthrough", { ignore });
+  },
+
+  async setActivePreset(presetId: string): Promise<void> {
+    if (!isTauriDesktop()) return;
+    return invoke<void>("set_active_preset", { presetId });
+  },
+
+  async setClipboardWatch(enabled: boolean): Promise<boolean> {
+    if (!isTauriDesktop()) return false;
+    return invoke<boolean>("set_clipboard_watch", { enabled });
+  },
+
+  async getOverlayStatus(): Promise<OverlayStatus | null> {
+    if (!isTauriDesktop()) return null;
+    return invoke<OverlayStatus>("get_overlay_status");
+  },
+
+  async readClipboard(): Promise<string> {
+    if (isTauriDesktop()) return invoke<string>("read_system_clipboard");
+    if (navigator.clipboard?.readText) {
+      return navigator.clipboard.readText();
+    }
+    throw new Error("Clipboard read unavailable in this browser context");
+  },
+
+  async onClipboardItem(cb: (text: string) => void): Promise<UnlistenFn> {
+    if (!isTauriDesktop()) return () => {};
+    return listen<string>("clipboard-item", (event) => cb(event.payload));
+  },
+
+  async onActivePresetChanged(cb: (presetId: string) => void): Promise<UnlistenFn> {
+    if (!isTauriDesktop()) return () => {};
+    return listen<string>("active-preset-changed", (event) => cb(event.payload));
+  },
+};
+
+export function formatMulti(amount: number, prices: PriceSnapshot | null): string {
+  if (!Number.isFinite(amount)) return "∞";
+  const unit = prices?.unit ?? "div";
+  const sign = amount < 0 ? "-" : "";
+  const abs = Math.abs(amount);
+  const cRate = prices?.chaos_per_div;
+  const exRate = prices?.exalt_per_div;
+  if (unit === "div" && cRate && exRate) {
+    if (abs < 1.0 && abs > 0) {
+      return `${sign}${abs.toFixed(3)}d (~${(abs * cRate).toFixed(1)}c / ~${Math.round(abs * exRate)}ex)`;
+    }
+    return `${sign}${abs.toFixed(2)}d (~${Math.round(abs * cRate)}c / ~${Math.round(abs * exRate)}ex)`;
+  }
+  return `${sign}${abs.toFixed(2)}${unit}`;
+}
+
+export function formatShort(amount: number, prices: PriceSnapshot | null): string {
+  if (!Number.isFinite(amount)) return "∞";
+  const cRate = prices?.chaos_per_div;
+  if (Math.abs(amount) < 0.2 && Math.abs(amount) > 0 && cRate) {
+    return `${(amount * cRate).toFixed(1)}c`;
+  }
+  return `${amount.toFixed(2)}d`;
+}
