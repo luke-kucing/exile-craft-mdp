@@ -16,6 +16,8 @@ import type {
   ProfitScanResponse,
   ProfitScanTarget,
   SolveResponse,
+  StateModTag,
+  TradeSearchResponse,
 } from "../types";
 
 export function isTauriDesktop(): boolean {
@@ -196,6 +198,37 @@ export const api = {
         buy_in_index: params.buy_in_index ?? 0,
         item: params.item,
         max_steps: params.max_steps ?? 400,
+      }),
+    });
+  },
+
+  async createTradeSearchLink(params: {
+    base_item: string;
+    ilvl: number;
+    league?: string;
+    mod_tags: StateModTag[];
+    min_open_prefixes?: number;
+    min_open_suffixes?: number;
+    max_price_div?: number;
+    instant_buyout_only?: boolean;
+    uncorrupted_only?: boolean;
+    spec?: CraftSpec;
+    repoe_dir?: string;
+  }): Promise<TradeSearchResponse> {
+    return httpJson<TradeSearchResponse>("/api/trade/search-link", {
+      method: "POST",
+      body: JSON.stringify({
+        base_item: params.base_item,
+        ilvl: params.ilvl,
+        league: params.league ?? null,
+        mod_tags: params.mod_tags,
+        min_open_prefixes: params.min_open_prefixes ?? 0,
+        min_open_suffixes: params.min_open_suffixes ?? 0,
+        max_price_div: params.max_price_div ?? null,
+        instant_buyout_only: params.instant_buyout_only ?? true,
+        uncorrupted_only: params.uncorrupted_only ?? true,
+        spec: params.spec ?? null,
+        repoe_dir: params.repoe_dir ?? null,
       }),
     });
   },

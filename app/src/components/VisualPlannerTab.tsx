@@ -17,6 +17,7 @@ import {
   ArrowDown,
   CheckCircle2,
   FlaskConical,
+  ExternalLink,
 } from "lucide-react";
 import { api, formatMulti, formatShort } from "../api/client";
 import type {
@@ -24,11 +25,13 @@ import type {
   BaseItemCatalogEntry,
   BaseModsResponse,
   CraftSpec,
+  FlipOpportunityRow,
   PlaybookRow,
   PresetSummary,
   PriceSnapshot,
   SolveResponse,
   StateModTag,
+  TradeSearchResponse,
 } from "../types";
 import { formatModGroup } from "../utils/modFormat";
 import { RiskChart } from "./RiskChart";
@@ -121,6 +124,8 @@ export function VisualPlannerTab({
   const [error, setError] = useState<string | null>(null);
   const [resultsTab, setResultsTab] = useState<"playbook" | "snipes" | "cost">("playbook");
   const [showRawStates, setShowRawStates] = useState(false);
+  const [tradeLinks, setTradeLinks] = useState<Record<string, TradeSearchResponse>>({});
+  const [tradeLoadingKey, setTradeLoadingKey] = useState<string | null>(null);
 
   const [showToml, setShowToml] = useState(false);
   const [tomlText, setTomlText] = useState("");
@@ -356,6 +361,7 @@ export function VisualPlannerTab({
         max_states_override: Number.isFinite(capNum) && capNum >= 1000 ? capNum : undefined,
       });
       setSolution(resp);
+      setTradeLinks({});
       setTargetSellPrice((prev) =>
         prev && Number(prev) > 0 ? prev : (resp.optimal_total_ev * 1.25).toFixed(1)
       );
@@ -371,6 +377,77 @@ export function VisualPlannerTab({
   const handleRaiseCapAndSolve = (newCap: number) => {
     setMaxStates(String(newCap));
     void runSolve(newCap);
+  };
+
+  const openTradeForSnipe = async (key: string, f: FlipOpportunityRow, applyPriceCap: boolean) => {
+    if (!spec) return;
+    const win = window.open("about:blank", "_blank");
+    setTradeLoadingKey(key);
+    setError(null);
+    try {
+      const openP = Math.max(0, (f.max_p ?? 3) - (f.filled_p ?? 0));
+      const openS = Math.max(0, (f.max_s ?? 3) - (f.filled_s ?? 0));
+      const resp = await api.createTradeSearchLink({
+        base_item: spec.base_item,
+        ilvl: spec.ilvl,
+        league: prices?.exchange_rates?.league,
+        mod_tags: f.mod_tags ?? [],
+        min_open_prefixes: openP > 0 ? 1 : 0,
+        min_open_suffixes: openS > 0 ? 1 : 0,
+        max_price_div: applyPriceCap ? f.max_buy_price_at_breakeven : undefined,
+        instant_buyout_only: true,
+        uncorrupted_only: true,
+        spec,
+        repoe_dir: repoeDir,
+      });
+      setTradeLinks((prev) => ({ ...prev, [key]: resp }));
+      if (win) {
+        win.location.href = resp.url;
+      }
+    } catch (e) {
+      if (win) win.close();
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTradeLoadingKey(null);
+    }
+  };
+
+  const openTradeForBuyIn = async (key: string, baseName: string) => {
+    if (!spec) return;
+    const buyIn = spec.buy_in_bases.find((b) => b.name === baseName);
+    const modTags: StateModTag[] = (buyIn?.initial_mods ?? []).map((im) => ({
+      group: im.group,
+      side: im.side ?? "prefix",
+      tier_max: im.tier_max,
+      fractured: !!im.fractured,
+      desecrated: !!im.desecrated,
+      crafted: !!im.crafted,
+      blocked: false,
+    }));
+    const win = window.open("about:blank", "_blank");
+    setTradeLoadingKey(key);
+    setError(null);
+    try {
+      const resp = await api.createTradeSearchLink({
+        base_item: spec.base_item,
+        ilvl: spec.ilvl,
+        league: prices?.exchange_rates?.league,
+        mod_tags: modTags,
+        instant_buyout_only: true,
+        uncorrupted_only: true,
+        spec,
+        repoe_dir: repoeDir,
+      });
+      setTradeLinks((prev) => ({ ...prev, [key]: resp }));
+      if (win) {
+        win.location.href = resp.url;
+      }
+    } catch (e) {
+      if (win) win.close();
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTradeLoadingKey(null);
+    }
   };
 
   const openToml = async () => {
@@ -1134,17 +1211,57 @@ export function VisualPlannerTab({
                               </div>
                             </div>
 
-                            {/* Right: Finish EV + Next Click */}
-                            <div style={{ fontSize: 12, textAlign: "right" }}>
-                              <div style={{ color: "var(--muted)", fontSize: 11 }}>
-                                Cost to finish:{" "}
-                                <strong className="num" style={{ color: "var(--text)" }}>
-                                  {formatShort(f.remaining_craft_ev, prices)}
-                                </strong>
+                            {/* Right: Finish EV + Next Click + Direct PoE2 Trade Link */}
+                            <div style={{ fontSize: 12, textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+                              <div>
+                                <div style={{ color: "var(--muted)", fontSize: 11 }}>
+                                  Cost to finish:{" "}
+                                  <strong className="num" style={{ color: "var(--text)" }}>
+                                    {formatShort(f.remaining_craft_ev, prices)}
+                                  </strong>
+                                </div>
+                                <div style={{ marginTop: 2, fontWeight: 600, color: "var(--gold-bright)" }}>
+                                  → {f.best_first_action}
+                                </div>
                               </div>
-                              <div style={{ marginTop: 4, fontWeight: 600, color: "var(--gold-bright)" }}>
-                                → {f.best_first_action}
+
+                              <div style={{ display: "flex", gap: 5, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                                <button
+                                  className="btn btn-sm btn-primary"
+                                  disabled={tradeLoadingKey !== null}
+                                  onClick={() => void openTradeForSnipe(`snipe-cap-${idx}`, f, true)}
+                                  title="Open live PoE2 Trade2 search filtered to this base, mods, open slots, and buyout below breakeven"
+                                >
+                                  <ExternalLink size={11} />
+                                  {tradeLoadingKey === `snipe-cap-${idx}`
+                                    ? "Opening..."
+                                    : `Trade < ${formatShort(f.max_buy_price_at_breakeven, prices)}`}
+                                </button>
+                                <button
+                                  className="btn btn-sm"
+                                  disabled={tradeLoadingKey !== null}
+                                  onClick={() => void openTradeForSnipe(`snipe-all-${idx}`, f, false)}
+                                  title="Open PoE2 Trade2 search for all matching Instant Buyout listings (no price cap)"
+                                >
+                                  All ↗
+                                </button>
                               </div>
+
+                              {(tradeLinks[`snipe-cap-${idx}`] || tradeLinks[`snipe-all-${idx}`]) && (() => {
+                                const tl = tradeLinks[`snipe-cap-${idx}`] ?? tradeLinks[`snipe-all-${idx}`];
+                                return (
+                                  <a
+                                    href={tl.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="badge badge-desecrated num"
+                                    style={{ textDecoration: "none" }}
+                                    title={tl.mapped_filters.join(" · ")}
+                                  >
+                                    {tl.total} listed{tl.cheapest_price ? ` · min ${tl.cheapest_price}` : ""} ↗
+                                  </a>
+                                );
+                              })()}
                             </div>
                           </div>
                         );
@@ -1178,12 +1295,39 @@ export function VisualPlannerTab({
                       {solution.entries.map((e, i) => (
                         <tr key={e.name} className={i === 0 ? "best-row" : ""}>
                           <td style={{ fontWeight: i === 0 ? 700 : 500 }}>
-                            {e.name}
-                            {i === 0 && (
-                              <span className="badge badge-tier-1" style={{ marginLeft: 7 }}>
-                                Best EV
-                              </span>
-                            )}
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <span>{e.name}</span>
+                              {i === 0 && (
+                                <span className="badge badge-tier-1">
+                                  Best EV
+                                </span>
+                              )}
+                              <button
+                                className="btn btn-sm"
+                                style={{ padding: "2px 7px", fontSize: 10.5 }}
+                                disabled={tradeLoadingKey !== null}
+                                onClick={() => void openTradeForBuyIn(`buyin-${i}`, e.name)}
+                                title="Search this exact starting base on PoE2 Trade2 (Instant Buyout)"
+                              >
+                                <ExternalLink size={10} />
+                                {tradeLoadingKey === `buyin-${i}` ? "..." : "Trade"}
+                              </button>
+                              {tradeLinks[`buyin-${i}`] && (
+                                <a
+                                  href={tradeLinks[`buyin-${i}`].url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="badge badge-desecrated num"
+                                  style={{ textDecoration: "none", fontSize: 10.5 }}
+                                >
+                                  {tradeLinks[`buyin-${i}`].total} listed
+                                  {tradeLinks[`buyin-${i}`].cheapest_price
+                                    ? ` · ${tradeLinks[`buyin-${i}`].cheapest_price}`
+                                    : ""}{" "}
+                                  ↗
+                                </a>
+                              )}
+                            </div>
                           </td>
                           <td className="num">{e.buy_cost.toFixed(2)}d</td>
                           <td className="num">{e.craft_ev.toFixed(2)}d</td>

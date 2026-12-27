@@ -351,6 +351,15 @@ export interface EmulateAutoRunResponse {
   advice: NextActionAdvice[];
 }
 
+export interface TradeSearchResponse {
+  url: string;
+  query_id: string;
+  total: number;
+  cheapest_price?: string | null;
+  league: string;
+  mapped_filters: string[];
+}
+
 export interface ProfitScanTarget {
   preset_id: string;
   sell_price: number;

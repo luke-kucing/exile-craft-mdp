@@ -427,6 +427,41 @@ pub struct EmulateAutoRunResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct TradeSearchRequest {
+    pub base_item: String,
+    #[serde(default)]
+    pub ilvl: u32,
+    #[serde(default)]
+    pub league: Option<String>,
+    #[serde(default)]
+    pub mod_tags: Vec<StateModTag>,
+    #[serde(default)]
+    pub min_open_prefixes: u8,
+    #[serde(default)]
+    pub min_open_suffixes: u8,
+    #[serde(default)]
+    pub max_price_div: Option<f64>,
+    #[serde(default = "default_true")]
+    pub instant_buyout_only: bool,
+    #[serde(default)]
+    pub uncorrupted_only: bool,
+    #[serde(default)]
+    pub spec: Option<CraftSpec>,
+    #[serde(default)]
+    pub repoe_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TradeSearchResponse {
+    pub url: String,
+    pub query_id: String,
+    pub total: usize,
+    pub cheapest_price: Option<String>,
+    pub league: String,
+    pub mapped_filters: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct SyncPricesRequest {
     #[serde(default = "default_game_poe2")]
     pub game: GameMode,
@@ -1984,6 +2019,287 @@ impl CraftService {
         })
     }
 
+    pub fn create_trade_search_link(&self, req: &TradeSearchRequest) -> Result<TradeSearchResponse> {
+        use std::process::Command;
+
+        let prices = self.current_price_table();
+        let league = req
+            .league
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                prices
+                    .exchange_rates
+                    .as_ref()
+                    .and_then(|r| r.league.as_deref())
+            })
+            .unwrap_or("Conquerors of Wraeclast")
+            .to_string();
+
+        let clean_base = req
+            .base_item
+            .split('(')
+            .next()
+            .unwrap_or(&req.base_item)
+            .trim()
+            .to_string();
+
+        // Optional ModPool lookup to pull exact minimum tier roll values (e.g. T1 %Phys -> min 170)
+        let pool_opt = req.spec.as_ref().and_then(|sp| {
+            let (_, ds) = self
+                .resolve_dataset_for_spec(sp, req.repoe_dir.as_deref())
+                .ok()?;
+            ModPool::build(&ds, sp).ok()
+        });
+
+        // Accumulate per-stat filters, combining duplicate (domain, stat_hash) such as %Phys + Hybrid %Phys
+        let mut stat_accum: BTreeMap<String, Option<i64>> = BTreeMap::new();
+        let mut mapped_filters = vec![clean_base.clone()];
+
+        for mt in &req.mod_tags {
+            if mt.blocked {
+                continue;
+            }
+            let Some(stat_hash) = map_group_to_trade2_stat_hash(&mt.group, &clean_base) else {
+                continue;
+            };
+            let domain = if mt.fractured {
+                "fractured"
+            } else if mt.desecrated {
+                "desecrated"
+            } else {
+                "explicit"
+            };
+            let full_id = format!("{domain}.{stat_hash}");
+            let min_val = estimate_min_roll_for_tag(mt, pool_opt.as_ref());
+            stat_accum
+                .entry(full_id)
+                .and_modify(|prev| {
+                    if let (Some(a), Some(b)) = (*prev, min_val) {
+                        *prev = Some(a + b);
+                    }
+                })
+                .or_insert(min_val);
+
+            let tag_lbl = if mt.fractured {
+                "Frac "
+            } else if mt.desecrated {
+                "Desec "
+            } else {
+                ""
+            };
+            if let Some(mv) = min_val {
+                mapped_filters.push(format!("{tag_lbl}{} ≥ {mv}", mt.group));
+            } else {
+                mapped_filters.push(format!("{tag_lbl}{}", mt.group));
+            }
+        }
+
+        let mut and_filters: Vec<serde_json::Value> = Vec::new();
+        for (stat_id, min_opt) in stat_accum {
+            if let Some(mv) = min_opt {
+                and_filters.push(serde_json::json!({
+                    "id": stat_id,
+                    "value": { "min": mv }
+                }));
+            } else {
+                and_filters.push(serde_json::json!({ "id": stat_id }));
+            }
+        }
+        if req.min_open_prefixes > 0 {
+            and_filters.push(serde_json::json!({
+                "id": "pseudo.pseudo_number_of_empty_prefix_mods",
+                "value": { "min": req.min_open_prefixes }
+            }));
+            mapped_filters.push(format!("Open Prefix ≥ {}", req.min_open_prefixes));
+        }
+        if req.min_open_suffixes > 0 {
+            and_filters.push(serde_json::json!({
+                "id": "pseudo.pseudo_number_of_empty_suffix_mods",
+                "value": { "min": req.min_open_suffixes }
+            }));
+            mapped_filters.push(format!("Open Suffix ≥ {}", req.min_open_suffixes));
+        }
+
+        let mut filters_obj = serde_json::Map::new();
+        let mut misc_filters = serde_json::Map::new();
+        if req.ilvl > 0 {
+            let search_ilvl = req.ilvl.min(82);
+            misc_filters.insert("ilvl".to_string(), serde_json::json!({ "min": search_ilvl }));
+            mapped_filters.push(format!("ilvl ≥ {search_ilvl}"));
+        }
+        if req.uncorrupted_only {
+            misc_filters.insert(
+                "corrupted".to_string(),
+                serde_json::json!({ "option": "false" }),
+            );
+            mapped_filters.push("Uncorrupted".to_string());
+        }
+        if !misc_filters.is_empty() {
+            filters_obj.insert(
+                "misc_filters".to_string(),
+                serde_json::json!({ "filters": misc_filters }),
+            );
+        }
+
+        if let Some(max_d) = req.max_price_div {
+            if max_d.is_finite() && max_d > 0.0 {
+                let capped = max_d.ceil().max(1.0) as u64;
+                filters_obj.insert(
+                    "trade_filters".to_string(),
+                    serde_json::json!({
+                        "filters": {
+                            "price": { "option": "divine", "max": capped }
+                        }
+                    }),
+                );
+                mapped_filters.push(format!("Buyout ≤ {capped}d"));
+            }
+        }
+
+        let status_opt = if req.instant_buyout_only {
+            "securable"
+        } else {
+            "online"
+        };
+
+        let mut query_obj = serde_json::Map::new();
+        query_obj.insert("status".to_string(), serde_json::json!({ "option": status_opt }));
+        if !clean_base.is_empty() {
+            query_obj.insert("type".to_string(), serde_json::json!(clean_base));
+        }
+        if !filters_obj.is_empty() {
+            query_obj.insert("filters".to_string(), serde_json::Value::Object(filters_obj));
+        }
+        if !and_filters.is_empty() {
+            query_obj.insert(
+                "stats".to_string(),
+                serde_json::json!([{ "type": "and", "filters": and_filters }]),
+            );
+        }
+
+        let payload = serde_json::json!({
+            "query": query_obj,
+            "sort": { "price": "asc" }
+        });
+
+        let encoded_league = percent_encode_path(&league);
+        let search_api_url = format!(
+            "https://www.pathofexile.com/api/trade2/search/poe2/{encoded_league}"
+        );
+        let body_str = serde_json::to_string(&payload)?;
+        let out = Command::new("curl")
+            .args([
+                "-sS",
+                "--compressed",
+                "--max-time",
+                "20",
+                "-X",
+                "POST",
+                "-H",
+                "User-Agent: ExileCraftStudio/0.1 (https://github.com/luke-kucing/exile-craft-mdp)",
+                "-H",
+                "Content-Type: application/json",
+                "-H",
+                "Accept: application/json",
+                "-d",
+                &body_str,
+                &search_api_url,
+            ])
+            .output()
+            .context("failed to invoke curl for PoE2 Trade2 search")?;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(anyhow!("PoE2 Trade2 API request failed: {}", stderr.trim()));
+        }
+        let resp_json: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .context("invalid JSON returned by PoE2 Trade2 API")?;
+        if let Some(err) = resp_json.get("error") {
+            let msg = err
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("Trade2 search rejected");
+            return Err(anyhow!("PoE2 Trade2: {msg}"));
+        }
+
+        let qid = resp_json
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("PoE2 Trade2 response missing search id"))?
+            .to_string();
+        let total = resp_json
+            .get("total")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+
+        // Optionally fetch the #1 cheapest listing price if at least 1 listing exists
+        let mut cheapest_price = None;
+        if let Some(first_id) = resp_json
+            .get("result")
+            .and_then(|r| r.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|v| v.as_str())
+        {
+            let fetch_url = format!(
+                "https://www.pathofexile.com/api/trade2/fetch/{first_id}?query={qid}&realm=poe2"
+            );
+            if let Ok(fout) = Command::new("curl")
+                .args([
+                    "-sS",
+                    "--compressed",
+                    "--max-time",
+                    "15",
+                    "-H",
+                    "User-Agent: ExileCraftStudio/0.1 (https://github.com/luke-kucing/exile-craft-mdp)",
+                    "-H",
+                    "Accept: application/json",
+                    &fetch_url,
+                ])
+                .output()
+            {
+                if fout.status.success() {
+                    if let Ok(fj) = serde_json::from_slice::<serde_json::Value>(&fout.stdout) {
+                        if let Some(pr) = fj
+                            .get("result")
+                            .and_then(|r| r.as_array())
+                            .and_then(|a| a.first())
+                            .and_then(|x| x.get("listing"))
+                            .and_then(|l| l.get("price"))
+                        {
+                            let amt = pr.get("amount").and_then(|a| a.as_f64());
+                            let cur = pr.get("currency").and_then(|c| c.as_str());
+                            if let (Some(a), Some(c)) = (amt, cur) {
+                                let short_c = match c {
+                                    "divine" => "d",
+                                    "chaos" => "c",
+                                    "exalted" => "ex",
+                                    "mirror" => " mirror",
+                                    other => other,
+                                };
+                                cheapest_price = if (a - a.round()).abs() < 1e-6 {
+                                    Some(format!("{}{}", a.round() as i64, short_c))
+                                } else {
+                                    Some(format!("{a:.1}{short_c}"))
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let url = format!("https://www.pathofexile.com/trade2/search/poe2/{encoded_league}/{qid}");
+        Ok(TradeSearchResponse {
+            url,
+            query_id: qid,
+            total,
+            cheapest_price,
+            league,
+            mapped_filters,
+        })
+    }
+
     pub fn spec_to_toml(&self, spec: &CraftSpec) -> Result<String> {
         toml::to_string_pretty(spec).context("failed to serialize CraftSpec to TOML")
     }
@@ -2584,6 +2900,103 @@ fn describe_item_diff(before: &ConcreteItem, after: &ConcreteItem, action_name: 
     } else {
         parts.join(" · ")
     }
+}
+
+fn percent_encode_path(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn map_group_to_trade2_stat_hash(group: &str, base_item: &str) -> Option<&'static str> {
+    let base_lo = base_item.to_ascii_lowercase();
+    match group {
+        "LocalPhysicalDamagePercent"
+        | "LocalIncreasedPhysicalDamagePercent"
+        | "LocalIncreasedPhysicalDamagePercentAndAccuracyRating" => Some("stat_1509134228"),
+        "PhysicalDamage" | "LocalAddedPhysicalDamage" => Some("stat_1940865751"),
+        "IncreasedAttackSpeed" => Some("stat_681332047"),
+        "BaseLocalDefences" => Some("stat_4052037485"),
+        "DefencesPercent" | "EnergyShieldPercent" | "BaseLocalDefencesAndDefencePercent" => {
+            Some("stat_4015621042")
+        }
+        "BaseSpirit" | "IncreasedSpirit" => Some("stat_3981240776"),
+        "IncreasedLife" => Some("stat_3299347043"),
+        "IncreasedMana" => Some("stat_1050105434"),
+        "FireResistance" => Some("stat_3372524247"),
+        "ColdResistance" => Some("stat_4220027924"),
+        "LightningResistance" => Some("stat_1671376347"),
+        "ChaosResistance" => Some("stat_2923486259"),
+        "IncreasedCastSpeed" | "CastSpeed" => Some("stat_2891184298"),
+        "WeaponCasterDamagePrefix" | "SpellDamage" => Some("stat_2974417149"),
+        "LightningDamage" | "GainExtraLightning" if base_lo.contains("wand") => {
+            Some("stat_3278136794")
+        }
+        "IncreaseSocketedGemLevel" => {
+            if base_lo.contains("trap") {
+                Some("stat_239953100")
+            } else if base_lo.contains("wand") {
+                Some("stat_1545858329")
+            } else {
+                Some("stat_124131830")
+            }
+        }
+        "SpellSkillLevel" => Some("stat_124131830"),
+        "TrapSkillLevel" => Some("stat_239953100"),
+        "LightningSpellLevel" => Some("stat_1545858329"),
+        "IgniteMagnitude" => Some("stat_3791899485"),
+        "AilmentMagnitude" => Some("stat_1303248024"),
+        "BloodforgedHaunted" | "ApplyHauntedOnBlind" => Some("stat_2976823491"),
+        "MapPackSizeIncrease" => Some("stat_2017682521"),
+        "BreachMonsterQuantity" => Some("stat_1210760818"),
+        "DeliriumMonsterSplinterIncrease" => Some("stat_3836551197"),
+        "DeliriumPackSizeIncrease" => Some("stat_3465791711"),
+        "RitualAdditionalReroll" => Some("stat_2500154144"),
+        "AbyssAdditionalChance" => Some("stat_1070816711"),
+        _ => None,
+    }
+}
+
+fn estimate_min_roll_for_tag(mt: &StateModTag, pool: Option<&ModPool>) -> Option<i64> {
+    if let Some(p) = pool {
+        let mut candidates: Vec<&crate::data::repoe::ModDef> = p
+            .all_mods
+            .iter()
+            .filter(|m| {
+                m.side == mt.side
+                    && (m.primary_group == mt.group || m.groups.iter().any(|g| g == &mt.group))
+                    && m.tier <= mt.tier_max
+                    && !m.stats.is_empty()
+            })
+            .collect();
+        if !candidates.is_empty() {
+            candidates.sort_by_key(|m| std::cmp::Reverse(m.tier));
+            let lowest_ok = candidates[0];
+            // For Adds # to # damage (2 stats: min & max), Trade2 filters on the average of min and max.
+            if lowest_ok.stats.len() >= 2
+                && lowest_ok.stats[0].id.contains("minimum")
+                && lowest_ok.stats[1].id.contains("maximum")
+            {
+                let avg_min = (lowest_ok.stats[0].min + lowest_ok.stats[1].min) / 2;
+                if avg_min > 0 {
+                    return Some(avg_min);
+                }
+            }
+            if let Some(st) = lowest_ok.stats.first() {
+                if st.min > 0 {
+                    return Some(st.min);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn prettify_preset_id(id: &str) -> String {

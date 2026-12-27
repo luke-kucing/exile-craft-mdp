@@ -14,7 +14,7 @@ use tower_http::services::ServeDir;
 use exile_craft_mdp::data::spec::CraftSpec;
 use exile_craft_mdp::service::{
     CraftService, EmulateAutoRunRequest, EmulateInitRequest, EmulateStepRequest, NextRequest,
-    ProfitScanRequest, SolveRequest, SyncPricesRequest,
+    ProfitScanRequest, SolveRequest, SyncPricesRequest, TradeSearchRequest,
 };
 
 #[derive(Parser, Debug)]
@@ -203,6 +203,18 @@ async fn post_emulate_auto_run(
     Ok(Json(serde_json::to_value(res).unwrap()))
 }
 
+async fn post_trade_search_link(
+    State(st): State<AppState>,
+    Json(req): Json<TradeSearchRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let svc = Arc::clone(&st.svc);
+    let res = tokio::task::spawn_blocking(move || svc.create_trade_search_link(&req))
+        .await
+        .map_err(|e| err_resp(anyhow::anyhow!(e)))?
+        .map_err(err_resp)?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
 async fn post_profit_scan(
     State(st): State<AppState>,
     Json(req): Json<ProfitScanRequest>,
@@ -266,6 +278,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/emulate/init", post(post_emulate_init))
         .route("/api/emulate/step", post(post_emulate_step))
         .route("/api/emulate/auto-run", post(post_emulate_auto_run))
+        .route("/api/trade/search-link", post(post_trade_search_link))
         .route("/api/profit-scan", post(post_profit_scan))
         .route("/api/spec/to-toml", post(post_spec_to_toml))
         .route("/api/spec/from-toml", post(post_spec_from_toml))
