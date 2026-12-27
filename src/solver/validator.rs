@@ -428,7 +428,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn build_concrete_base_item(pool: &ModPool, spec: &CraftSpec, base: &BuyInBase) -> ConcreteItem {
+pub(crate) fn build_concrete_base_item(pool: &ModPool, spec: &CraftSpec, base: &BuyInBase) -> ConcreteItem {
     let rarity = base.rarity.unwrap_or_else(|| {
         if base.initial_mods.is_empty() {
             ItemRarity::Rare
@@ -518,14 +518,17 @@ fn roll_one_concrete_mod<R: Rng>(
     homogenise: bool,
     rng: &mut R,
 ) -> Option<ConcreteMod> {
-    let max_per_side = match item.rarity {
-        ItemRarity::Normal => 1,
-        ItemRarity::Magic => 1,
-        ItemRarity::Rare => 3,
+    let max_p = match item.rarity {
+        ItemRarity::Normal | ItemRarity::Magic => 1,
+        ItemRarity::Rare => pool.max_prefixes as usize,
     };
-    let can_p = count_side(item, AffixSide::Prefix) < max_per_side
+    let max_s = match item.rarity {
+        ItemRarity::Normal | ItemRarity::Magic => 1,
+        ItemRarity::Rare => pool.max_suffixes as usize,
+    };
+    let can_p = count_side(item, AffixSide::Prefix) < max_p
         && allowed_side != Some(AffixSide::Suffix);
-    let can_s = count_side(item, AffixSide::Suffix) < max_per_side
+    let can_s = count_side(item, AffixSide::Suffix) < max_s
         && allowed_side != Some(AffixSide::Prefix);
     if !can_p && !can_s {
         return None;
@@ -579,7 +582,7 @@ fn roll_one_concrete_mod<R: Rng>(
     Some(mod_def_to_concrete(weighted.last().unwrap().0, false, false, false))
 }
 
-fn remove_one_concrete_mod<R: Rng>(
+pub(crate) fn remove_one_concrete_mod<R: Rng>(
     item: &mut ConcreteItem,
     side_filter: Option<AffixSide>,
     whittle_lowest: bool,
@@ -607,7 +610,7 @@ fn remove_one_concrete_mod<R: Rng>(
     Some(item.mods.remove(pick))
 }
 
-fn sample_reveal_3_concrete<R: Rng>(
+pub(crate) fn sample_reveal_3_concrete<R: Rng>(
     item: &ConcreteItem,
     pool: &ModPool,
     side: AffixSide,
@@ -664,11 +667,11 @@ fn sample_reveal_3_concrete<R: Rng>(
     chosen
 }
 
-fn pick_best_reveal_option(
+fn pick_best_reveal_option<S: std::hash::BuildHasher>(
     item: &ConcreteItem,
     options: &[ConcreteMod],
     pool: &ModPool,
-    state_to_id: &HashMap<CraftState, usize>,
+    state_to_id: &HashMap<CraftState, usize, S>,
     values: &[f64],
     track_w: bool,
     track_h: bool,
@@ -694,14 +697,14 @@ fn pick_best_reveal_option(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_concrete_action<R: Rng>(
+pub(crate) fn apply_concrete_action<R: Rng, S: std::hash::BuildHasher>(
     item: &mut ConcreteItem,
     act_name: &str,
     dataset: &RepoeDataset,
     pool: &ModPool,
     spec: &CraftSpec,
     _engine: &ActionEngine,
-    state_to_id: &HashMap<CraftState, usize>,
+    state_to_id: &HashMap<CraftState, usize, S>,
     values: &[f64],
     track_w: bool,
     track_h: bool,
@@ -789,11 +792,11 @@ fn apply_concrete_action<R: Rng>(
         return true;
     }
 
-    // 6. Exalted Orb (+/- Sinistral / Dextral / Homogenising)
+    // 6. Exalted Orb (+/- Greater Exaltation +2 mods / Sinistral / Dextral / Homogenising)
     if name.contains("Exalt") {
         let floor = if name.contains("Perfect") {
             PERFECT_ORB_ILVL_FLOOR
-        } else if name.contains("Greater") {
+        } else if name.contains("Greater Exalt") {
             GREATER_ORB_ILVL_FLOOR
         } else {
             0
@@ -806,8 +809,11 @@ fn apply_concrete_action<R: Rng>(
             None
         };
         let homog = name.contains("Homogenising");
-        if let Some(m) = roll_one_concrete_mod(item, pool, side, floor, homog, rng) {
-            item.mods.push(m);
+        let rolls = if name.contains("Greater Exaltation") { 2 } else { 1 };
+        for _ in 0..rolls {
+            if let Some(m) = roll_one_concrete_mod(item, pool, side, floor, homog, rng) {
+                item.mods.push(m);
+            }
         }
         return true;
     }
@@ -889,7 +895,7 @@ fn apply_concrete_action<R: Rng>(
             AffixSide::Prefix
         } else if name.contains("Suffix") {
             AffixSide::Suffix
-        } else if count_side(item, AffixSide::Prefix) < 3 {
+        } else if count_side(item, AffixSide::Prefix) < pool.max_prefixes as usize {
             AffixSide::Prefix
         } else {
             AffixSide::Suffix
@@ -949,7 +955,12 @@ fn apply_concrete_action<R: Rng>(
             return true;
         }
         if spec.game == GameMode::Poe2 {
-            let side_open = count_side(item, mdef.side) < 3;
+            let side_cap = if mdef.side == AffixSide::Prefix {
+                pool.max_prefixes as usize
+            } else {
+                pool.max_suffixes as usize
+            };
+            let side_open = count_side(item, mdef.side) < side_cap;
             let rem_side = if name.contains("Sinistral") {
                 Some(AffixSide::Prefix)
             } else if name.contains("Dextral") {

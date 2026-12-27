@@ -13,7 +13,8 @@ use tower_http::services::ServeDir;
 
 use exile_craft_mdp::data::spec::CraftSpec;
 use exile_craft_mdp::service::{
-    CraftService, NextRequest, ProfitScanRequest, SolveRequest, SyncPricesRequest,
+    CraftService, EmulateAutoRunRequest, EmulateInitRequest, EmulateStepRequest, NextRequest,
+    ProfitScanRequest, SolveRequest, SyncPricesRequest,
 };
 
 #[derive(Parser, Debug)]
@@ -166,6 +167,42 @@ async fn post_next(
     Ok(Json(serde_json::to_value(res).unwrap()))
 }
 
+async fn post_emulate_init(
+    State(st): State<AppState>,
+    Json(req): Json<EmulateInitRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let svc = Arc::clone(&st.svc);
+    let res = tokio::task::spawn_blocking(move || svc.emulate_init(&req))
+        .await
+        .map_err(|e| err_resp(anyhow::anyhow!(e)))?
+        .map_err(err_resp)?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
+async fn post_emulate_step(
+    State(st): State<AppState>,
+    Json(req): Json<EmulateStepRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let svc = Arc::clone(&st.svc);
+    let res = tokio::task::spawn_blocking(move || svc.emulate_step(&req))
+        .await
+        .map_err(|e| err_resp(anyhow::anyhow!(e)))?
+        .map_err(err_resp)?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
+async fn post_emulate_auto_run(
+    State(st): State<AppState>,
+    Json(req): Json<EmulateAutoRunRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let svc = Arc::clone(&st.svc);
+    let res = tokio::task::spawn_blocking(move || svc.emulate_auto_run(&req))
+        .await
+        .map_err(|e| err_resp(anyhow::anyhow!(e)))?
+        .map_err(err_resp)?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
 async fn post_profit_scan(
     State(st): State<AppState>,
     Json(req): Json<ProfitScanRequest>,
@@ -226,6 +263,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/prices/sync", post(post_sync_prices))
         .route("/api/solve", post(post_solve))
         .route("/api/next", post(post_next))
+        .route("/api/emulate/init", post(post_emulate_init))
+        .route("/api/emulate/step", post(post_emulate_step))
+        .route("/api/emulate/auto-run", post(post_emulate_auto_run))
         .route("/api/profit-scan", post(post_profit_scan))
         .route("/api/spec/to-toml", post(post_spec_to_toml))
         .route("/api/spec/from-toml", post(post_spec_from_toml))

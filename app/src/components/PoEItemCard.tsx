@@ -1,4 +1,5 @@
 import type { ConcreteItem } from "../types";
+import { formatModGroup } from "../utils/modFormat";
 
 interface Props {
   item: ConcreteItem;
@@ -52,11 +53,8 @@ export function PoEItemCard({ item, abstractLabel }: Props) {
           return (
             <div key={`${m.mod_id}-${idx}`} className={`poe-mod-row ${cls}`}>
               <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                <div style={{ fontWeight: 600, fontSize: 12.5 }}>
-                  {m.primary_group}
-                  <span style={{ color: "var(--muted)", fontWeight: 400, marginLeft: 6 }}>
-                    ({m.mod_id})
-                  </span>
+                <div style={{ fontWeight: 600, fontSize: 12.5 }} title={`${m.primary_group} (${m.mod_id})`}>
+                  {formatModGroup(m.primary_group)}
                 </div>
                 <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
                   <span className={`badge ${m.side === "prefix" ? "badge-prefix" : "badge-suffix"}`}>

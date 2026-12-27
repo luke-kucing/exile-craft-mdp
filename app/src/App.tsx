@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Layers,
   Coins,
+  FlaskConical,
 } from "lucide-react";
 import { api, isTauriDesktop } from "./api/client";
 import type {
@@ -17,10 +18,11 @@ import type {
 } from "./types";
 import { LiveCompanionTab } from "./components/LiveCompanionTab";
 import { VisualPlannerTab } from "./components/VisualPlannerTab";
+import { EmulatorTab } from "./components/EmulatorTab";
 import { ProfitScannerTab } from "./components/ProfitScannerTab";
 import { PricesModal } from "./components/PricesModal";
 
-type TabId = "companion" | "planner" | "scanner";
+type TabId = "companion" | "planner" | "emulator" | "scanner";
 
 export function App() {
   const [tab, setTab] = useState<TabId>("companion");
@@ -123,6 +125,12 @@ export function App() {
             <Sliders size={14} /> Visual Planner
           </button>
           <button
+            className={`tab-btn ${tab === "emulator" ? "active" : ""}`}
+            onClick={() => setTab("emulator")}
+          >
+            <FlaskConical size={14} /> Craft Emulator
+          </button>
+          <button
             className={`tab-btn ${tab === "scanner" ? "active" : ""}`}
             onClick={() => setTab("scanner")}
           >
@@ -200,6 +208,20 @@ export function App() {
               setCustomSpec({ title, spec, repoe_dir: repoeDir, nonce: Date.now() });
               setTab("companion");
             }}
+            onSendToEmulator={(title, spec, repoeDir) => {
+              setCustomSpec({ title, spec, repoe_dir: repoeDir, nonce: Date.now() });
+              setTab("emulator");
+            }}
+          />
+        </div>
+
+        <div style={{ display: tab === "emulator" ? "block" : "none" }}>
+          <EmulatorTab
+            presets={presets}
+            activePresetId={activePresetId}
+            onSelectPreset={handleSelectPreset}
+            customSpec={customSpec}
+            prices={prices}
           />
         </div>
 

@@ -3,7 +3,11 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BaseItemCatalogEntry,
   BaseModsResponse,
+  ConcreteItem,
+  ConcreteMod,
   CraftSpec,
+  EmulateAutoRunResponse,
+  EmulateResponse,
   GameMode,
   NextResponse,
   OverlayStatus,
@@ -128,6 +132,71 @@ export const api = {
     return httpJson<NextResponse>("/api/next", {
       method: "POST",
       body: JSON.stringify(req),
+    });
+  },
+
+  async emulateInit(params: {
+    spec: CraftSpec;
+    repoe_dir?: string;
+    buy_in_index?: number;
+    item_override?: ConcreteItem;
+  }): Promise<EmulateResponse> {
+    return httpJson<EmulateResponse>("/api/emulate/init", {
+      method: "POST",
+      body: JSON.stringify({
+        spec: params.spec,
+        repoe_dir: params.repoe_dir ?? null,
+        buy_in_index: params.buy_in_index ?? 0,
+        item_override: params.item_override ?? null,
+      }),
+    });
+  },
+
+  async emulateStep(params: {
+    spec: CraftSpec;
+    repoe_dir?: string;
+    buy_in_index?: number;
+    item: ConcreteItem;
+    action_name: string;
+    interactive_reveal?: boolean;
+    reveal_pick?: ConcreteMod;
+    reroll_echoes?: boolean;
+    reveal_side?: "prefix" | "suffix";
+    reveal_floor_ilvl?: number;
+  }): Promise<EmulateResponse> {
+    return httpJson<EmulateResponse>("/api/emulate/step", {
+      method: "POST",
+      body: JSON.stringify({
+        spec: params.spec,
+        repoe_dir: params.repoe_dir ?? null,
+        buy_in_index: params.buy_in_index ?? 0,
+        item: params.item,
+        action_name: params.action_name,
+        interactive_reveal: params.interactive_reveal ?? true,
+        reveal_pick: params.reveal_pick ?? null,
+        reroll_echoes: params.reroll_echoes ?? false,
+        reveal_side: params.reveal_side ?? null,
+        reveal_floor_ilvl: params.reveal_floor_ilvl ?? null,
+      }),
+    });
+  },
+
+  async emulateAutoRun(params: {
+    spec: CraftSpec;
+    repoe_dir?: string;
+    buy_in_index?: number;
+    item: ConcreteItem;
+    max_steps?: number;
+  }): Promise<EmulateAutoRunResponse> {
+    return httpJson<EmulateAutoRunResponse>("/api/emulate/auto-run", {
+      method: "POST",
+      body: JSON.stringify({
+        spec: params.spec,
+        repoe_dir: params.repoe_dir ?? null,
+        buy_in_index: params.buy_in_index ?? 0,
+        item: params.item,
+        max_steps: params.max_steps ?? 400,
+      }),
     });
   },
 

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::data::repoe::AffixSide;
 use crate::data::spec::{GoalSpec, ItemRarity, TargetClause};
@@ -605,30 +605,38 @@ impl GoalEvaluator {
     }
 }
 
-/// Exact in-game concrete item representation (for live `Ctrl+C` clipboard advisor).
-#[derive(Debug, Clone, Serialize)]
+/// Exact in-game concrete item representation (for live `Ctrl+C` clipboard advisor & Craft Emulator).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConcreteItem {
     pub base_name: String,
     pub rarity: ItemRarity,
     pub ilvl: u32,
+    #[serde(default)]
     pub corrupted: bool,
+    #[serde(default)]
     pub mirrored: bool,
+    #[serde(default)]
     pub mods: Vec<ConcreteMod>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unrecognized_lines: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConcreteMod {
     pub mod_id: String,
     pub side: AffixSide,
     pub primary_group: String,
+    #[serde(default)]
     pub groups: Vec<String>,
     pub required_level: u32,
     pub tier: u32,
+    #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
     pub fractured: bool,
+    #[serde(default)]
     pub crafted: bool,
+    #[serde(default)]
     pub desecrated: bool,
 }
 

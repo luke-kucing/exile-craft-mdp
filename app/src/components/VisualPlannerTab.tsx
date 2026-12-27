@@ -16,6 +16,7 @@ import {
   ChevronRight,
   ArrowDown,
   CheckCircle2,
+  FlaskConical,
 } from "lucide-react";
 import { api, formatMulti, formatShort } from "../api/client";
 import type {
@@ -89,6 +90,7 @@ interface Props {
   openRequest?: { presetId: string; nonce: number } | null;
   onSelectPreset?: (id: string) => void;
   onSendToCompanion: (title: string, spec: CraftSpec, repoeDir?: string) => void;
+  onSendToEmulator?: (title: string, spec: CraftSpec, repoeDir?: string) => void;
 }
 
 export function VisualPlannerTab({
@@ -98,6 +100,7 @@ export function VisualPlannerTab({
   openRequest,
   onSelectPreset,
   onSendToCompanion,
+  onSendToEmulator,
 }: Props) {
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [spec, setSpec] = useState<CraftSpec | null>(null);
@@ -108,6 +111,7 @@ export function VisualPlannerTab({
   const [baseSearch, setBaseSearch] = useState("");
   const [modSearch, setModSearch] = useState("");
   const [modFilter, setModFilter] = useState<"all" | "prefix" | "suffix" | "desecrated" | "bloodforged">("all");
+  const [tagFilter, setTagFilter] = useState<string>("");
   const [budget, setBudget] = useState<string>("20");
   const [targetSellPrice, setTargetSellPrice] = useState<string>("");
   const [maxStates, setMaxStates] = useState<string>("8000");
@@ -201,6 +205,33 @@ export function VisualPlannerTab({
     [isTabletBase]
   );
 
+  const sideWeightTotals = useMemo(() => {
+    if (!baseMods) return { prefix: 0, suffix: 0 };
+    let prefix = 0;
+    let suffix = 0;
+    for (const g of baseMods.groups) {
+      if (g.is_desecrated || g.is_bloodforged || g.is_essence_only) continue;
+      if (g.side === "prefix") prefix += g.total_weight;
+      else suffix += g.total_weight;
+    }
+    return { prefix, suffix };
+  }, [baseMods]);
+
+  const topModTags = useMemo(() => {
+    if (!baseMods) return [];
+    const counts = new Map<string, number>();
+    for (const g of baseMods.groups) {
+      for (const t of g.tags) {
+        if (t === "default" || t.length < 3) continue;
+        counts.set(t, (counts.get(t) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([t]) => t);
+  }, [baseMods]);
+
   const filteredGroups = useMemo(() => {
     if (!baseMods) return [];
     const q = modSearch.trim().toLowerCase();
@@ -209,14 +240,16 @@ export function VisualPlannerTab({
       if (modFilter === "suffix" && g.side !== "suffix") return false;
       if (modFilter === "desecrated" && !g.is_desecrated) return false;
       if (modFilter === "bloodforged" && !g.is_bloodforged) return false;
+      if (tagFilter && !g.tags.includes(tagFilter)) return false;
       if (!q) return true;
       return (
         g.group.toLowerCase().includes(q) ||
+        formatModGroup(g.group).toLowerCase().includes(q) ||
         g.tags.some((t) => t.toLowerCase().includes(q)) ||
         g.tiers.some((t) => t.name.toLowerCase().includes(q))
       );
     });
-  }, [baseMods, modSearch, modFilter]);
+  }, [baseMods, modSearch, modFilter, tagFilter]);
 
   if (!spec) {
     return <div className="card">Loading presets and RePoE catalog...</div>;
@@ -577,49 +610,90 @@ export function VisualPlannerTab({
             placeholder="Search mod group, name, or tag..."
             value={modSearch}
             onChange={(e) => setModSearch(e.target.value)}
-            style={{ width: "100%", marginBottom: 8 }}
+            style={{ width: "100%", marginBottom: 6 }}
           />
 
-          <div className="mod-picker-list">
-            {filteredGroups.map((g) => (
-              <div key={`${g.side}-${g.group}`} className="mod-picker-item">
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", minWidth: 0 }}>
-                    <span
-                      className={`badge ${g.side === "prefix" ? "badge-prefix" : "badge-suffix"}`}
-                      style={{ flexShrink: 0 }}
-                    >
-                      {g.side === "prefix" ? "P" : "S"}
-                    </span>
-                    <span
-                      title={g.group}
-                      style={{
-                        fontWeight: 600,
-                        fontSize: 12,
-                        minWidth: 0,
-                        overflowWrap: "anywhere",
-                        wordBreak: "break-word",
-                      }}
-                    >
-                      {formatModGroup(g.group)}
-                    </span>
-                    {g.is_desecrated && <span className="badge badge-desecrated">Desecrated</span>}
-                    {g.is_bloodforged && <span className="badge badge-bloodforged">Bloodforged</span>}
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
-                    {g.tiers.length} tier(s) · T1 req {g.tiers[0]?.required_level ?? 0} · w={g.total_weight}
-                  </div>
-                </div>
+          {topModTags.length > 0 && (
+            <div className="chip-grid" style={{ marginBottom: 8 }}>
+              {tagFilter && (
                 <button
-                  className="btn btn-sm"
-                  style={{ flexShrink: 0 }}
-                  onClick={() => addTarget(g.group, g.side)}
-                  title="Add as required goal mod"
+                  className="chip on"
+                  style={{ padding: "1px 6px", fontSize: 10.5 }}
+                  onClick={() => setTagFilter("")}
                 >
-                  <Plus size={12} /> Add
+                  × {tagFilter}
                 </button>
-              </div>
-            ))}
+              )}
+              {topModTags
+                .filter((t) => t !== tagFilter)
+                .map((t) => (
+                  <button
+                    key={t}
+                    className="chip"
+                    style={{ padding: "1px 6px", fontSize: 10.5 }}
+                    onClick={() => setTagFilter(t)}
+                  >
+                    #{t}
+                  </button>
+                ))}
+            </div>
+          )}
+
+          <div className="mod-picker-list">
+            {filteredGroups.map((g) => {
+              const sideTotal = g.side === "prefix" ? sideWeightTotals.prefix : sideWeightTotals.suffix;
+              const isNormalPool = !g.is_desecrated && !g.is_bloodforged && !g.is_essence_only && sideTotal > 0;
+              const rollPct = isNormalPool ? (100 * g.total_weight) / sideTotal : null;
+              const t1Weight = g.tiers[0]?.weight ?? 0;
+              const t1Pct = isNormalPool && t1Weight > 0 ? (100 * t1Weight) / sideTotal : null;
+              return (
+                <div key={`${g.side}-${g.group}`} className="mod-picker-item">
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", minWidth: 0 }}>
+                      <span
+                        className={`badge ${g.side === "prefix" ? "badge-prefix" : "badge-suffix"}`}
+                        style={{ flexShrink: 0 }}
+                      >
+                        {g.side === "prefix" ? "P" : "S"}
+                      </span>
+                      <span
+                        title={g.group}
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 12,
+                          minWidth: 0,
+                          overflowWrap: "anywhere",
+                          wordBreak: "break-word",
+                        }}
+                      >
+                        {formatModGroup(g.group)}
+                      </span>
+                      {g.is_desecrated && <span className="badge badge-desecrated">Desecrated</span>}
+                      {g.is_bloodforged && <span className="badge badge-bloodforged">Bloodforged</span>}
+                    </div>
+                    <div className="num" style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
+                      {g.tiers.length}T · T1 req {g.tiers[0]?.required_level ?? 0} · w={g.total_weight}
+                      {rollPct !== null && (
+                        <>
+                          {" "}· <span style={{ color: "var(--text)" }}>{rollPct.toFixed(1)}%</span>
+                          {t1Pct !== null && (
+                            <span style={{ color: "var(--gold)" }}> (T1 {t1Pct < 0.1 ? t1Pct.toFixed(3) : t1Pct.toFixed(2)}%)</span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    className="btn btn-sm"
+                    style={{ flexShrink: 0 }}
+                    onClick={() => addTarget(g.group, g.side)}
+                    title="Add as required goal mod"
+                  >
+                    <Plus size={12} /> Add
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
 
@@ -862,13 +936,24 @@ export function VisualPlannerTab({
                       )}
                     </div>
                   </div>
-                  <button
-                    className="btn btn-sm btn-primary"
-                    onClick={() => onSendToCompanion(craftTitle, spec, repoeDir)}
-                    title="Craft live with Ctrl+C item paste for instant exact next-click advice"
-                  >
-                    <Zap size={12} /> Craft Live (Ctrl+C)
-                  </button>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {onSendToEmulator && (
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => onSendToEmulator(craftTitle, spec, repoeDir)}
+                        title="Test this craft in the interactive Craft Emulator sandbox with live MDP Coach"
+                      >
+                        <FlaskConical size={12} /> Test in Emulator
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-sm btn-primary"
+                      onClick={() => onSendToCompanion(craftTitle, spec, repoeDir)}
+                      title="Craft live with Ctrl+C item paste for instant exact next-click advice"
+                    >
+                      <Zap size={12} /> Craft Live (Ctrl+C)
+                    </button>
+                  </div>
                 </div>
 
                 {/* Phase-Grouped Steps */}

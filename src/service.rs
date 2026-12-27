@@ -6,6 +6,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
+use rand::rngs::SmallRng;
+use rand::SeedableRng;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -16,15 +18,20 @@ use crate::engine::actions::ActionEngine;
 use crate::engine::clipboard::{
     NextActionAdvice, abstract_concrete_item, advise_exact_next_action, parse_clipboard_item,
 };
-use crate::engine::mod_pool::ModPool;
+use crate::engine::mod_pool::{ANCIENT_BONE_ILVL_FLOOR, ModPool};
 use crate::engine::state::{
-    ConcreteItem, CraftState, CraftedSlot, DesecratedSlot, LOCK_PREFIXES, LOCK_SUFFIXES,
+    ConcreteItem, ConcreteMod, CraftState, CraftedSlot, DesecratedSlot, LOCK_PREFIXES,
+    LOCK_SUFFIXES,
 };
 use crate::solver::analytics::{ActionUsage, analyze_policy};
 use crate::solver::graph::{IndexedTransition, MdpGraph};
 use crate::solver::policy_iteration::solve_policy_iteration;
 use crate::solver::profiler::{PolicyProfile, profile_budget_policy, profile_stationary_policy};
 use crate::solver::risk::{solve_budget_survival, solve_risk_averse};
+use crate::solver::validator::{
+    apply_concrete_action, build_concrete_base_item, remove_one_concrete_mod,
+    sample_reveal_3_concrete,
+};
 
 /// Active price table + provenance metadata (live poe.ninja vs static fallback).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -315,6 +322,108 @@ pub struct ProfitScanResponse {
     pub exchange_rates: Option<ExchangeRates>,
     pub total_ms: f64,
     pub rows: Vec<ProfitScanRow>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EmulateInitRequest {
+    pub spec: CraftSpec,
+    pub repoe_dir: Option<String>,
+    #[serde(default)]
+    pub buy_in_index: usize,
+    #[serde(default)]
+    pub item_override: Option<ConcreteItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EmulateStepRequest {
+    pub spec: CraftSpec,
+    pub repoe_dir: Option<String>,
+    #[serde(default)]
+    pub buy_in_index: usize,
+    pub item: ConcreteItem,
+    pub action_name: String,
+    #[serde(default = "default_true")]
+    pub interactive_reveal: bool,
+    #[serde(default)]
+    pub reveal_pick: Option<ConcreteMod>,
+    #[serde(default)]
+    pub reroll_echoes: bool,
+    #[serde(default)]
+    pub reveal_side: Option<AffixSide>,
+    #[serde(default)]
+    pub reveal_floor_ilvl: Option<u32>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevealOption {
+    pub mod_data: ConcreteMod,
+    pub post_remaining_ev: f64,
+    pub is_goal_after: bool,
+    pub is_best: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingReveal {
+    pub action_name: String,
+    pub side: AffixSide,
+    pub can_reroll_echoes: bool,
+    pub floor_ilvl: u32,
+    pub options: Vec<RevealOption>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EmulateResponse {
+    pub unit: String,
+    pub item: ConcreteItem,
+    pub is_goal: bool,
+    pub buy_cost: f64,
+    pub action_cost: f64,
+    pub summary_diff: String,
+    pub pending_reveal: Option<PendingReveal>,
+    pub abstract_state_label: String,
+    pub remaining_ev: f64,
+    pub remaining_ev_formatted: String,
+    pub solve_ms: f64,
+    pub cache_hit: bool,
+    pub advice: Vec<NextActionAdvice>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EmulateAutoRunRequest {
+    pub spec: CraftSpec,
+    pub repoe_dir: Option<String>,
+    #[serde(default)]
+    pub buy_in_index: usize,
+    pub item: ConcreteItem,
+    #[serde(default = "default_auto_steps")]
+    pub max_steps: usize,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+fn default_auto_steps() -> usize {
+    400
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EmulateAutoRunResponse {
+    pub unit: String,
+    pub item: ConcreteItem,
+    pub reached_goal: bool,
+    pub steps_taken: usize,
+    pub resets: usize,
+    pub craft_spent: f64,
+    pub remaining_ev: f64,
+    pub solve_ms: f64,
+    pub action_counts: BTreeMap<String, usize>,
+    pub recent_log: Vec<String>,
+    pub advice: Vec<NextActionAdvice>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1327,6 +1436,554 @@ impl CraftService {
         })
     }
 
+    fn get_or_solve_cached_policy(
+        &self,
+        spec: &CraftSpec,
+        resolved_dir: &str,
+        pool: &ModPool,
+        engine: &ActionEngine,
+        restart_state: CraftState,
+        abs_state: CraftState,
+    ) -> Result<(Arc<CachedPolicy>, bool)> {
+        let pv = self.price_version.load(Ordering::Relaxed);
+        let spec_key = serde_json::to_string(spec).unwrap_or_default();
+        let base_cache_key = format!("{pv}|{resolved_dir}|{spec_key}");
+        let state_cache_key = format!("{base_cache_key}|{abs_state:?}");
+
+        let cached_opt: Option<Arc<CachedPolicy>> = {
+            let cache = self.policy_cache.read().unwrap();
+            cache
+                .get(&base_cache_key)
+                .filter(|c| c.graph.state_to_id.contains_key(&abs_state))
+                .cloned()
+                .or_else(|| cache.get(&state_cache_key).cloned())
+        };
+
+        if let Some(hit) = cached_opt {
+            return Ok((hit, true));
+        }
+
+        let base_entry = {
+            let g = MdpGraph::build(pool, engine, restart_state);
+            let s = solve_policy_iteration(&g)?;
+            Arc::new(CachedPolicy {
+                graph: g,
+                values: s.values,
+            })
+        };
+        {
+            let mut cache = self.policy_cache.write().unwrap();
+            if cache.len() >= 24 {
+                cache.clear();
+            }
+            cache.insert(base_cache_key, Arc::clone(&base_entry));
+        }
+        if base_entry.graph.state_to_id.contains_key(&abs_state) {
+            Ok((base_entry, false))
+        } else {
+            let g = MdpGraph::build(pool, engine, abs_state);
+            let s = solve_policy_iteration(&g)?;
+            let st_entry = Arc::new(CachedPolicy {
+                graph: g,
+                values: s.values,
+            });
+            let mut cache = self.policy_cache.write().unwrap();
+            if cache.len() >= 24 {
+                cache.clear();
+            }
+            cache.insert(state_cache_key, Arc::clone(&st_entry));
+            Ok((st_entry, false))
+        }
+    }
+
+    pub fn emulate_init(&self, req: &EmulateInitRequest) -> Result<EmulateResponse> {
+        let t0 = Instant::now();
+        let mut spec = req.spec.clone();
+        if spec.risk.max_states.is_none() {
+            spec.risk.max_states = Some(12_000);
+        }
+        let (resolved_dir, dataset) =
+            self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
+        let prices = self.current_price_table();
+        let pool = ModPool::build(&dataset, &spec)?;
+
+        let track_w =
+            spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
+        let track_h = spec.game == GameMode::Poe2
+            && (spec.has_method(CraftingMethod::HomogenisingExalt)
+                || spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+        let base = spec
+            .buy_in_bases
+            .get(req.buy_in_index)
+            .or_else(|| spec.buy_in_bases.first())
+            .cloned()
+            .unwrap_or(BuyInBase {
+                name: format!("Clean {}", pool.base.name),
+                cost: 0.05,
+                rarity: Some(ItemRarity::Normal),
+                initial_mods: Vec::new(),
+            });
+
+        let item = req
+            .item_override
+            .clone()
+            .unwrap_or_else(|| build_concrete_base_item(&pool, &spec, &base));
+        let restart_state = pool.state_from_buy_in_base(&base, &spec, track_w, track_h)?;
+        let abs_state = abstract_concrete_item(&item, &pool, track_w, track_h);
+        let engine = ActionEngine::new(
+            &dataset,
+            &pool,
+            &spec,
+            prices.clone(),
+            restart_state,
+            base.cost,
+        );
+
+        let (cached_pol, cache_hit) = self.get_or_solve_cached_policy(
+            &spec,
+            &resolved_dir,
+            &pool,
+            &engine,
+            restart_state,
+            abs_state,
+        )?;
+
+        let is_goal = pool.goal.is_goal(&abs_state);
+        let advice = if is_goal {
+            Vec::new()
+        } else {
+            advise_exact_next_action(&item, &pool, &engine, &cached_pol.graph, &cached_pol.values)
+        };
+        let rem_ev = if is_goal {
+            0.0
+        } else {
+            cached_pol
+                .graph
+                .state_to_id
+                .get(&abs_state)
+                .map(|&id| cached_pol.values[id])
+                .or_else(|| advice.first().map(|a| a.expected_total_remaining_cost))
+                .unwrap_or(0.0)
+        };
+
+        Ok(EmulateResponse {
+            unit: prices.unit.clone(),
+            item,
+            is_goal,
+            buy_cost: base.cost,
+            action_cost: 0.0,
+            summary_diff: format!("Loaded starting base: {}", base.name),
+            pending_reveal: None,
+            abstract_state_label: abs_state.describe_with_cap(
+                &pool.goal.targets,
+                pool.max_prefixes,
+                pool.max_suffixes,
+            ),
+            remaining_ev: rem_ev,
+            remaining_ev_formatted: prices.format_multi_currency(rem_ev),
+            solve_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            cache_hit,
+            advice,
+        })
+    }
+
+    pub fn emulate_step(&self, req: &EmulateStepRequest) -> Result<EmulateResponse> {
+        let t0 = Instant::now();
+        let mut spec = req.spec.clone();
+        if spec.risk.max_states.is_none() {
+            spec.risk.max_states = Some(12_000);
+        }
+        let (resolved_dir, dataset) =
+            self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
+        let prices = self.current_price_table();
+        let pool = ModPool::build(&dataset, &spec)?;
+
+        let track_w =
+            spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
+        let track_h = spec.game == GameMode::Poe2
+            && (spec.has_method(CraftingMethod::HomogenisingExalt)
+                || spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+        let base = spec
+            .buy_in_bases
+            .get(req.buy_in_index)
+            .or_else(|| spec.buy_in_bases.first())
+            .cloned()
+            .unwrap_or(BuyInBase {
+                name: format!("Clean {}", pool.base.name),
+                cost: 0.05,
+                rarity: Some(ItemRarity::Normal),
+                initial_mods: Vec::new(),
+            });
+        let restart_state = pool.state_from_buy_in_base(&base, &spec, track_w, track_h)?;
+        let engine = ActionEngine::new(
+            &dataset,
+            &pool,
+            &spec,
+            prices.clone(),
+            restart_state,
+            base.cost,
+        );
+
+        let before_item = req.item.clone();
+        let before_abs = abstract_concrete_item(&before_item, &pool, track_w, track_h);
+        let (cached_pol, cache_hit) = self.get_or_solve_cached_policy(
+            &spec,
+            &resolved_dir,
+            &pool,
+            &engine,
+            restart_state,
+            before_abs,
+        )?;
+
+        let mut rng = match req.seed {
+            Some(s) => SmallRng::seed_from_u64(s),
+            None => SmallRng::from_entropy(),
+        };
+
+        let mut item = before_item.clone();
+        let mut pending_reveal = None;
+        let mut action_cost = 0.0;
+        let summary_diff: String;
+
+        // Case 1: User picked one of the 3 Well of Souls reveal options
+        if let Some(picked) = &req.reveal_pick {
+            item.mods.push(picked.clone());
+            summary_diff = format!(
+                "Revealed T{} {} ({})",
+                picked.tier,
+                picked.primary_group,
+                if picked.side == AffixSide::Prefix { "P" } else { "S" }
+            );
+        } else if req.reroll_echoes {
+            // Case 2: User clicked "Reroll with Abyssal Echoes"
+            let side = req.reveal_side.unwrap_or(AffixSide::Prefix);
+            let floor = req.reveal_floor_ilvl.unwrap_or(0);
+            let opts = sample_reveal_3_concrete(&item, &pool, side, floor, &mut rng);
+            let evaluated_opts = score_reveal_options(
+                &item,
+                &opts,
+                &pool,
+                &cached_pol.graph.state_to_id,
+                &cached_pol.values,
+                track_w,
+                track_h,
+            );
+            pending_reveal = Some(PendingReveal {
+                action_name: req.action_name.clone(),
+                side,
+                can_reroll_echoes: false,
+                floor_ilvl: floor,
+                options: evaluated_opts,
+            });
+            summary_diff = "Rerolled Well of Souls with Omen of Abyssal Echoes (pick 1 of 3)".to_string();
+        } else {
+            // Find exact action cost from advisor (or fallback estimate)
+            let pre_advice = advise_exact_next_action(
+                &item,
+                &pool,
+                &engine,
+                &cached_pol.graph,
+                &cached_pol.values,
+            );
+            action_cost = pre_advice
+                .iter()
+                .find(|a| a.action_name == req.action_name)
+                .map(|a| a.immediate_cost)
+                .unwrap_or(0.0);
+
+            if req.action_name.starts_with("Restart from") {
+                item = build_concrete_base_item(&pool, &spec, &base);
+                action_cost = base.cost;
+                summary_diff = format!("Restarted on fresh {}", base.name);
+            } else if req.interactive_reveal
+                && (req.action_name.contains("Desecrate")
+                    || req.action_name.contains("Ancient")
+                    || req.action_name.contains("Veiled"))
+            {
+                let floor = if req.action_name.contains("Ancient") {
+                    ANCIENT_BONE_ILVL_FLOOR
+                } else {
+                    0
+                };
+                let echo = req.action_name.contains("Abyssal Echoes");
+                let mut removed_note = String::new();
+                let reveal_side = if req.action_name.contains("6-mod Swap") {
+                    let rem_side = if req.action_name.contains("Sinistral") {
+                        Some(AffixSide::Prefix)
+                    } else if req.action_name.contains("Dextral") {
+                        Some(AffixSide::Suffix)
+                    } else {
+                        None
+                    };
+                    let removed = remove_one_concrete_mod(&mut item, rem_side, false, &mut rng);
+                    if let Some(rm) = &removed {
+                        removed_note = format!("Removed T{} {} · ", rm.tier, rm.primary_group);
+                    }
+                    removed.map(|m| m.side).unwrap_or(AffixSide::Prefix)
+                } else if req.action_name.contains("Prefix") {
+                    AffixSide::Prefix
+                } else if req.action_name.contains("Suffix") {
+                    AffixSide::Suffix
+                } else if item.mods.iter().filter(|m| m.side == AffixSide::Prefix).count()
+                    < pool.max_prefixes as usize
+                {
+                    AffixSide::Prefix
+                } else {
+                    AffixSide::Suffix
+                };
+
+                let opts = sample_reveal_3_concrete(&item, &pool, reveal_side, floor, &mut rng);
+                let evaluated_opts = score_reveal_options(
+                    &item,
+                    &opts,
+                    &pool,
+                    &cached_pol.graph.state_to_id,
+                    &cached_pol.values,
+                    track_w,
+                    track_h,
+                );
+                pending_reveal = Some(PendingReveal {
+                    action_name: req.action_name.clone(),
+                    side: reveal_side,
+                    can_reroll_echoes: echo,
+                    floor_ilvl: floor,
+                    options: evaluated_opts,
+                });
+                summary_diff = format!(
+                    "{removed_note}Well of Souls opened (choose 1 of 3 {})",
+                    if reveal_side == AffixSide::Prefix {
+                        "Prefixes"
+                    } else {
+                        "Suffixes"
+                    }
+                );
+            } else {
+                let ok = apply_concrete_action(
+                    &mut item,
+                    &req.action_name,
+                    &dataset,
+                    &pool,
+                    &spec,
+                    &engine,
+                    &cached_pol.graph.state_to_id,
+                    &cached_pol.values,
+                    track_w,
+                    track_h,
+                    &mut rng,
+                );
+                if !ok {
+                    return Err(anyhow!(
+                        "Action '{}' could not be simulated on this item state",
+                        req.action_name
+                    ));
+                }
+                summary_diff = describe_item_diff(&before_item, &item, &req.action_name);
+            }
+        }
+
+        let after_abs = abstract_concrete_item(&item, &pool, track_w, track_h);
+        let (post_pol, post_cache_hit) = self.get_or_solve_cached_policy(
+            &spec,
+            &resolved_dir,
+            &pool,
+            &engine,
+            restart_state,
+            after_abs,
+        )?;
+        let is_goal = pool.goal.is_goal(&after_abs);
+        let advice = if is_goal || pending_reveal.is_some() {
+            Vec::new()
+        } else {
+            advise_exact_next_action(&item, &pool, &engine, &post_pol.graph, &post_pol.values)
+        };
+        let rem_ev = if is_goal {
+            0.0
+        } else {
+            post_pol
+                .graph
+                .state_to_id
+                .get(&after_abs)
+                .map(|&id| post_pol.values[id])
+                .or_else(|| advice.first().map(|a| a.expected_total_remaining_cost))
+                .unwrap_or(0.0)
+        };
+
+        Ok(EmulateResponse {
+            unit: prices.unit.clone(),
+            item,
+            is_goal,
+            buy_cost: base.cost,
+            action_cost,
+            summary_diff,
+            pending_reveal,
+            abstract_state_label: after_abs.describe_with_cap(
+                &pool.goal.targets,
+                pool.max_prefixes,
+                pool.max_suffixes,
+            ),
+            remaining_ev: rem_ev,
+            remaining_ev_formatted: prices.format_multi_currency(rem_ev),
+            solve_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            cache_hit: cache_hit && post_cache_hit,
+            advice,
+        })
+    }
+
+    pub fn emulate_auto_run(&self, req: &EmulateAutoRunRequest) -> Result<EmulateAutoRunResponse> {
+        let t0 = Instant::now();
+        let mut spec = req.spec.clone();
+        if spec.risk.max_states.is_none() {
+            spec.risk.max_states = Some(12_000);
+        }
+        let (resolved_dir, dataset) =
+            self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
+        let prices = self.current_price_table();
+        let pool = ModPool::build(&dataset, &spec)?;
+
+        let track_w =
+            spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
+        let track_h = spec.game == GameMode::Poe2
+            && (spec.has_method(CraftingMethod::HomogenisingExalt)
+                || spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+        let base = spec
+            .buy_in_bases
+            .get(req.buy_in_index)
+            .or_else(|| spec.buy_in_bases.first())
+            .cloned()
+            .unwrap_or(BuyInBase {
+                name: format!("Clean {}", pool.base.name),
+                cost: 0.05,
+                rarity: Some(ItemRarity::Normal),
+                initial_mods: Vec::new(),
+            });
+        let restart_state = pool.state_from_buy_in_base(&base, &spec, track_w, track_h)?;
+        let engine = ActionEngine::new(
+            &dataset,
+            &pool,
+            &spec,
+            prices.clone(),
+            restart_state,
+            base.cost,
+        );
+
+        let mut item = req.item.clone();
+        let init_abs = abstract_concrete_item(&item, &pool, track_w, track_h);
+        let (cached_pol, _) = self.get_or_solve_cached_policy(
+            &spec,
+            &resolved_dir,
+            &pool,
+            &engine,
+            restart_state,
+            init_abs,
+        )?;
+
+        let mut rng = match req.seed {
+            Some(s) => SmallRng::seed_from_u64(s),
+            None => SmallRng::from_entropy(),
+        };
+
+        let max_steps = req.max_steps.clamp(1, 2_000);
+        let mut steps_taken = 0usize;
+        let mut resets = 0usize;
+        let mut craft_spent = 0.0;
+        let mut action_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut recent_log: VecDeque<String> = VecDeque::with_capacity(24);
+        let mut reached_goal = false;
+
+        while steps_taken < max_steps {
+            let abs = abstract_concrete_item(&item, &pool, track_w, track_h);
+            if pool.goal.is_goal(&abs) {
+                reached_goal = true;
+                break;
+            }
+            let adv = advise_exact_next_action(
+                &item,
+                &pool,
+                &engine,
+                &cached_pol.graph,
+                &cached_pol.values,
+            );
+            let Some(best) = adv.first() else {
+                break;
+            };
+            let act_name = best.action_name.clone();
+            let cost = best.immediate_cost;
+            steps_taken += 1;
+            craft_spent += cost;
+            *action_counts.entry(act_name.clone()).or_insert(0) += 1;
+
+            let before = item.clone();
+            if act_name.starts_with("Restart from") {
+                item = build_concrete_base_item(&pool, &spec, &base);
+                resets += 1;
+                if recent_log.len() >= 20 {
+                    recent_log.pop_front();
+                }
+                recent_log.push_back(format!("#{steps_taken}: Restarted base ({:.2}{})", cost, prices.unit));
+                continue;
+            }
+            let ok = apply_concrete_action(
+                &mut item,
+                &act_name,
+                &dataset,
+                &pool,
+                &spec,
+                &engine,
+                &cached_pol.graph.state_to_id,
+                &cached_pol.values,
+                track_w,
+                track_h,
+                &mut rng,
+            );
+            if !ok {
+                break;
+            }
+            let diff = describe_item_diff(&before, &item, &act_name);
+            if recent_log.len() >= 20 {
+                recent_log.pop_front();
+            }
+            recent_log.push_back(format!("#{steps_taken}: {act_name} → {diff}"));
+        }
+
+        let end_abs = abstract_concrete_item(&item, &pool, track_w, track_h);
+        if pool.goal.is_goal(&end_abs) {
+            reached_goal = true;
+        }
+        let advice = if reached_goal {
+            Vec::new()
+        } else {
+            advise_exact_next_action(&item, &pool, &engine, &cached_pol.graph, &cached_pol.values)
+        };
+        let rem_ev = if reached_goal {
+            0.0
+        } else {
+            cached_pol
+                .graph
+                .state_to_id
+                .get(&end_abs)
+                .map(|&id| cached_pol.values[id])
+                .or_else(|| advice.first().map(|a| a.expected_total_remaining_cost))
+                .unwrap_or(0.0)
+        };
+
+        Ok(EmulateAutoRunResponse {
+            unit: prices.unit,
+            item,
+            reached_goal,
+            steps_taken,
+            resets,
+            craft_spent,
+            remaining_ev: rem_ev,
+            solve_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            action_counts,
+            recent_log: recent_log.into_iter().collect(),
+            advice,
+        })
+    }
+
     pub fn spec_to_toml(&self, spec: &CraftSpec) -> Result<String> {
         toml::to_string_pretty(spec).context("failed to serialize CraftSpec to TOML")
     }
@@ -1834,6 +2491,99 @@ fn extract_flip_arbitrage(
         .collect();
 
     (side_analysis, flip_opportunities)
+}
+
+fn score_reveal_options<S: std::hash::BuildHasher>(
+    item: &ConcreteItem,
+    opts: &[ConcreteMod],
+    pool: &ModPool,
+    state_to_id: &HashMap<CraftState, usize, S>,
+    values: &[f64],
+    track_w: bool,
+    track_h: bool,
+) -> Vec<RevealOption> {
+    let mut scored: Vec<RevealOption> = opts
+        .iter()
+        .map(|m| {
+            let mut cand = item.clone();
+            cand.mods.push(m.clone());
+            let abs = abstract_concrete_item(&cand, pool, track_w, track_h);
+            let is_goal = pool.goal.is_goal(&abs);
+            let ev = if is_goal {
+                0.0
+            } else {
+                state_to_id
+                    .get(&abs)
+                    .map(|&id| values[id])
+                    .unwrap_or(f64::INFINITY)
+            };
+            RevealOption {
+                mod_data: m.clone(),
+                post_remaining_ev: ev,
+                is_goal_after: is_goal,
+                is_best: false,
+            }
+        })
+        .collect();
+    if let Some((best_idx, _)) = scored
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| a.post_remaining_ev.total_cmp(&b.post_remaining_ev))
+    {
+        scored[best_idx].is_best = true;
+    }
+    scored
+}
+
+fn describe_item_diff(before: &ConcreteItem, after: &ConcreteItem, action_name: &str) -> String {
+    let before_keys: Vec<(&str, bool)> = before
+        .mods
+        .iter()
+        .map(|m| (m.mod_id.as_str(), m.fractured))
+        .collect();
+    let after_keys: Vec<(&str, bool)> = after
+        .mods
+        .iter()
+        .map(|m| (m.mod_id.as_str(), m.fractured))
+        .collect();
+
+    // Check newly fractured mod
+    for m in &after.mods {
+        if m.fractured
+            && before
+                .mods
+                .iter()
+                .any(|bm| bm.mod_id == m.mod_id && !bm.fractured)
+        {
+            return format!("Fractured T{} {}!", m.tier, m.primary_group);
+        }
+    }
+
+    let mut added = Vec::new();
+    for m in &after.mods {
+        if !before_keys.iter().any(|&(id, _)| id == m.mod_id) {
+            added.push(format!("+T{} {}", m.tier, m.primary_group));
+        }
+    }
+    let mut removed = Vec::new();
+    for m in &before.mods {
+        if !after_keys.iter().any(|&(id, _)| id == m.mod_id) {
+            removed.push(format!("-T{} {}", m.tier, m.primary_group));
+        }
+    }
+
+    let mut parts = Vec::new();
+    if !removed.is_empty() {
+        parts.push(removed.join(", "));
+    }
+    if !added.is_empty() {
+        parts.push(added.join(", "));
+    }
+    if parts.is_empty() {
+        format!("Applied {action_name}")
+    } else {
+        parts.join(" · ")
+    }
 }
 
 fn prettify_preset_id(id: &str) -> String {

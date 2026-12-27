@@ -306,6 +306,51 @@ export interface NextResponse {
   advice: NextActionAdvice[];
 }
 
+export interface RevealOption {
+  mod_data: ConcreteMod;
+  post_remaining_ev: number;
+  is_goal_after: boolean;
+  is_best: boolean;
+}
+
+export interface PendingReveal {
+  action_name: string;
+  side: AffixSide;
+  can_reroll_echoes: boolean;
+  floor_ilvl: number;
+  options: RevealOption[];
+}
+
+export interface EmulateResponse {
+  unit: string;
+  item: ConcreteItem;
+  is_goal: boolean;
+  buy_cost: number;
+  action_cost: number;
+  summary_diff: string;
+  pending_reveal?: PendingReveal | null;
+  abstract_state_label: string;
+  remaining_ev: number;
+  remaining_ev_formatted: string;
+  solve_ms: number;
+  cache_hit: boolean;
+  advice: NextActionAdvice[];
+}
+
+export interface EmulateAutoRunResponse {
+  unit: string;
+  item: ConcreteItem;
+  reached_goal: boolean;
+  steps_taken: number;
+  resets: number;
+  craft_spent: number;
+  remaining_ev: number;
+  solve_ms: number;
+  action_counts: Record<string, number>;
+  recent_log: string[];
+  advice: NextActionAdvice[];
+}
+
 export interface ProfitScanTarget {
   preset_id: string;
   sell_price: number;
