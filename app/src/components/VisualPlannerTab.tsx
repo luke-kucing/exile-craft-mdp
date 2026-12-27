@@ -1474,12 +1474,23 @@ export function VisualPlannerTab({
         {!solution ? (
           <div className="card" style={{ padding: 40, textAlign: "center", color: "var(--muted)" }}>
             <div style={{ fontSize: 15, fontWeight: 600, color: "var(--text)", marginBottom: 6 }}>
-              Visual MDP Craft Planner
+              {solving ? `Solving ${spec.base_item}…` : "Visual MDP Craft Planner"}
             </div>
             <div>
-              Configure your base, pick target mods from the RePoE catalog, toggle PoE2 1.0.0
-              crafting mechanics, and click <strong>Solve Optimal Policy</strong> to compute exact
-              EV, buy-in comparison, currency shopping list, and step-by-step playbook.
+              {solving ? (
+                <>
+                  Running exact Stochastic Shortest Path optimization (
+                  <strong>{computeMode === "wasm" ? "Client WASM Web Worker" : "Late-Ref / LAO*"}</strong>
+                  ) across {spec.buy_in_bases.length} buy-in base
+                  {spec.buy_in_bases.length === 1 ? "" : "s"}…
+                </>
+              ) : (
+                <>
+                  Configure your base, pick target mods from the RePoE catalog, toggle PoE2 1.0.0
+                  crafting mechanics, and click <strong>Solve Optimal Policy</strong> to compute exact
+                  EV, buy-in comparison, currency shopping list, and step-by-step playbook.
+                </>
+              )}
             </div>
           </div>
         ) : (
@@ -1503,7 +1514,10 @@ export function VisualPlannerTab({
               </div>
               <div className="kpi">
                 <div className="kpi-label">Best Starting Base</div>
-                <div className="kpi-value" style={{ fontSize: 14.5, color: "var(--text)" }}>
+                <div
+                  className="kpi-value"
+                  style={{ fontSize: 14, color: "var(--text)", overflowWrap: "anywhere", lineHeight: 1.3 }}
+                >
                   {solution.optimal_entry}
                 </div>
                 <div className="kpi-sub num">
@@ -1559,8 +1573,8 @@ export function VisualPlannerTab({
                     const engineTag = isLateRef ? "Late-Ref" : isLao ? "LAO*" : "BFS";
                     const label =
                       (isLateRef || isLao) && activeEntry.envelope_states != null
-                        ? `${engineTag} · ${activeEntry.envelope_states.toLocaleString()} env / ${activeEntry.states.toLocaleString()} states`
-                        : `${engineTag} · ${activeEntry.states.toLocaleString()} states`;
+                        ? `${engineTag} · ${activeEntry.envelope_states.toLocaleString()}/${activeEntry.states.toLocaleString()} st`
+                        : `${engineTag} · ${activeEntry.states.toLocaleString()} st`;
                     const title = isLateRef
                       ? `Phase 2 Price-Conditioned Late-Milestone Refinement (${(activeEntry.expanded_states ?? activeEntry.states).toLocaleString()} expanded, ${activeEntry.envelope_states?.toLocaleString() ?? "?"} optimal envelope, ${activeEntry.states.toLocaleString()} closed graph states)`
                       : isLao

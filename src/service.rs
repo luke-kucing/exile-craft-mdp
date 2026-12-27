@@ -2618,11 +2618,21 @@ impl CraftService {
             initial_mods: Vec::new(),
         }];
         if let Some(first_t) = all_of.first() {
+            let short_mod = match first_t.group.as_str() {
+                "LocalPhysicalDamagePercent" => "%Phys",
+                "PhysicalDamage" => "Flat Phys",
+                "LocalIncreasedPhysicalDamagePercentAndAccuracyRating" => "Hybrid Phys",
+                "IncreasedAttackSpeed" => "Attack Speed",
+                "IncreasedLife" => "Life",
+                "DefencesPercent" | "EnergyShieldPercent" => "%ES",
+                "BaseEnergyShield" => "Flat ES",
+                "BaseSpirit" => "Spirit",
+                "IncreaseSocketedGemLevel" => "+Skills",
+                "ItemFoundRarityIncrease" => "Rarity",
+                other => other,
+            };
             buy_in_bases.push(BuyInBase {
-                name: format!(
-                    "Magic T{} {} {}",
-                    first_t.tier_max, first_t.group, chosen_base.name
-                ),
+                name: format!("Magic T{} {} {}", first_t.tier_max, short_mod, chosen_base.name),
                 cost: if first_t.tier_max == 1 { 2.5 } else { 0.75 },
                 rarity: Some(ItemRarity::Magic),
                 initial_mods: vec![crate::data::spec::InitialModSpec {
