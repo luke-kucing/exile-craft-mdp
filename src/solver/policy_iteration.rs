@@ -158,19 +158,26 @@ pub fn linearize_action(act: &IndexedAction, v: &[f64]) -> Vec<(usize, f64)> {
     }
 }
 
-/// Solve the Stochastic Shortest Path MDP via Howard's Policy Iteration
-/// with induced-policy Tarjan SCC decomposition and exact sparse linear evaluation.
-pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
-    let n = graph.num_states();
-    let mut reachable = vec![false; n];
-    let mut policy: Vec<Option<usize>> = vec![None; n];
+/// Returns `true` if `act` has no positive-probability outcome leaving `can_reach_goal`
+/// (and for reveal actions, every draw has at least one option inside `can_reach_goal`).
+#[inline]
+fn action_is_safe(act: &IndexedAction, can_reach_goal: &[bool]) -> bool {
+    match &act.transition {
+        IndexedTransition::Standard(edges) => edges.iter().all(|&(nid, _)| can_reach_goal[nid]),
+        IndexedTransition::ChoiceReveal(draws)
+        | IndexedTransition::ChoiceRevealWithReroll(draws) => draws
+            .iter()
+            .all(|(_, opts)| opts.iter().any(|&nid| can_reach_goal[nid])),
+    }
+}
 
-    // Step 1: Backward BFS from all goal states to build a guaranteed-PROPER initial policy pi_0.
-    // Every state added to `reachable` has a strictly positive-probability path to a goal under pi_0.
+/// Compute the maximal solvable state mask (`can_reach_goal`) via backward BFS + fixed-point
+/// dead-end pruning, returning `(can_reach_goal, rev_adj)`.
+fn compute_solvable_mask(graph: &MdpGraph) -> Result<(Vec<bool>, Vec<Vec<(usize, usize)>>)> {
+    let n = graph.num_states();
     let mut rev_adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
     for s in 0..n {
         if graph.is_goal[s] {
-            reachable[s] = true;
             continue;
         }
         for (ai, act) in graph.actions[s].iter().enumerate() {
@@ -196,8 +203,6 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
         }
     }
 
-    // Track for each (s, ai) whether ALL possible outcomes can reach a goal?
-    // Actually in an SSP, an action is proper only if every successor with p > 0 is ALSO reachable!
     // First compute all states that have *some* path to goal (backward BFS), then iteratively prune
     // any action that can land in an unreachable state until fixed point.
     let mut can_reach_goal = vec![false; n];
@@ -224,15 +229,9 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
             if graph.is_goal[s] || !can_reach_goal[s] {
                 continue;
             }
-            let has_safe_action = graph.actions[s].iter().any(|act| match &act.transition {
-                IndexedTransition::Standard(edges) => {
-                    edges.iter().all(|&(nid, _)| can_reach_goal[nid])
-                }
-                IndexedTransition::ChoiceReveal(draws)
-                | IndexedTransition::ChoiceRevealWithReroll(draws) => draws
-                    .iter()
-                    .all(|(_, opts)| opts.iter().any(|&nid| can_reach_goal[nid])),
-            });
+            let has_safe_action = graph.actions[s]
+                .iter()
+                .any(|act| action_is_safe(act, &can_reach_goal));
             if !has_safe_action {
                 can_reach_goal[s] = false;
                 changed = true;
@@ -249,9 +248,20 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
         ));
     }
 
-    // Now build a guaranteed-PROPER initial policy pi_0 via backward BFS over safe actions!
-    reachable.fill(false);
-    q.clear();
+    Ok((can_reach_goal, rev_adj))
+}
+
+/// Build a guaranteed-proper initial policy `pi_0` via cold backward BFS over safe actions.
+fn build_cold_proper_policy(
+    graph: &MdpGraph,
+    can_reach_goal: &[bool],
+    rev_adj: &[Vec<(usize, usize)>],
+) -> (Vec<bool>, Vec<Option<usize>>, Vec<f64>) {
+    let n = graph.num_states();
+    let mut reachable = vec![false; n];
+    let mut policy: Vec<Option<usize>> = vec![None; n];
+    let mut q = VecDeque::new();
+
     for s in 0..n {
         if graph.is_goal[s] {
             reachable[s] = true;
@@ -263,17 +273,7 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
             if reachable[pred] || !can_reach_goal[pred] {
                 continue;
             }
-            let act = &graph.actions[pred][ai];
-            let all_safe = match &act.transition {
-                IndexedTransition::Standard(edges) => {
-                    edges.iter().all(|&(nid, _)| can_reach_goal[nid])
-                }
-                IndexedTransition::ChoiceReveal(draws)
-                | IndexedTransition::ChoiceRevealWithReroll(draws) => draws
-                    .iter()
-                    .all(|(_, opts)| opts.iter().any(|&nid| can_reach_goal[nid])),
-            };
-            if all_safe {
+            if action_is_safe(&graph.actions[pred][ai], can_reach_goal) {
                 reachable[pred] = true;
                 policy[pred] = Some(ai);
                 q.push_back(pred);
@@ -281,7 +281,6 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
         }
     }
 
-    let solvable_states = reachable.iter().filter(|&&r| r).count();
     let mut values = vec![f64::INFINITY; n];
     for s in 0..n {
         if graph.is_goal[s] {
@@ -291,17 +290,194 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
         }
     }
 
+    (reachable, policy, values)
+}
+
+/// Build a guaranteed-proper warm-started initial policy from `seed_policy`:
+/// 1. Keep every `seed_policy[s] = Some(ai)` that is valid, safe (all non-zero transitions stay
+///    inside `can_reach_goal`), and can reach a goal along the seeded policy edges (verified via
+///    backward BFS from goal states over seeded policy edges — eliminating any improper cycles).
+/// 2. Repair ONLY the remaining `can_reach_goal` states via layered backward BFS over all safe
+///    actions from the already-proper set.
+/// 3. Seed `values` with exact shortest BFS hop distances (`0.0` at goals, `1.0, 2.0, ...` outward)
+///    so `ChoiceReveal` / `ChoiceRevealWithReroll` linearizations strictly select proper exits on iter 1.
+fn build_warm_proper_policy(
+    graph: &MdpGraph,
+    can_reach_goal: &[bool],
+    rev_adj: &[Vec<(usize, usize)>],
+    seed_policy: &[Option<usize>],
+) -> (Vec<bool>, Vec<Option<usize>>, Vec<f64>) {
+    let n = graph.num_states();
+    let mut candidate_seed: Vec<Option<usize>> = vec![None; n];
+    let mut seed_rev_adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+
+    for (s, &seed_opt) in seed_policy.iter().enumerate().take(n) {
+        if graph.is_goal[s] || !can_reach_goal[s] {
+            continue;
+        }
+        let Some(ai) = seed_opt else {
+            continue;
+        };
+        if ai >= graph.actions[s].len() {
+            continue;
+        }
+        let act = &graph.actions[s][ai];
+        let all_nonzero_safe = match &act.transition {
+            IndexedTransition::Standard(edges) => {
+                edges.iter().all(|&(nid, p)| p <= 0.0 || can_reach_goal[nid])
+            }
+            IndexedTransition::ChoiceReveal(draws)
+            | IndexedTransition::ChoiceRevealWithReroll(draws) => draws
+                .iter()
+                .all(|(p, opts)| *p <= 0.0 || opts.iter().any(|&nid| can_reach_goal[nid])),
+        };
+        if !all_nonzero_safe {
+            continue;
+        }
+        candidate_seed[s] = Some(ai);
+        match &act.transition {
+            IndexedTransition::Standard(edges) => {
+                for &(nid, p) in edges {
+                    if p > 0.0 {
+                        seed_rev_adj[nid].push(s);
+                    }
+                }
+            }
+            IndexedTransition::ChoiceReveal(draws)
+            | IndexedTransition::ChoiceRevealWithReroll(draws) => {
+                for (p, opts) in draws {
+                    if *p > 0.0 {
+                        for &nid in opts {
+                            if can_reach_goal[nid] {
+                                seed_rev_adj[nid].push(s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Phase A: Backward BFS from goals strictly along `candidate_seed` edges.
+    // Every state reached here is guaranteed proper under its seeded action with zero improper cycles.
+    let mut reachable = vec![false; n];
+    let mut policy: Vec<Option<usize>> = vec![None; n];
+    let mut dist = vec![usize::MAX; n];
+    let mut phase_a_by_dist: Vec<Vec<usize>> = Vec::new();
+    let mut q = VecDeque::new();
+
+    for s in 0..n {
+        if graph.is_goal[s] {
+            reachable[s] = true;
+            dist[s] = 0;
+            if phase_a_by_dist.is_empty() {
+                phase_a_by_dist.push(Vec::new());
+            }
+            phase_a_by_dist[0].push(s);
+            q.push_back(s);
+        }
+    }
+    while let Some(u) = q.pop_front() {
+        let next_d = dist[u] + 1;
+        for &pred in &seed_rev_adj[u] {
+            if !reachable[pred] {
+                reachable[pred] = true;
+                policy[pred] = candidate_seed[pred];
+                dist[pred] = next_d;
+                if phase_a_by_dist.len() <= next_d {
+                    phase_a_by_dist.resize_with(next_d + 1, Vec::new);
+                }
+                phase_a_by_dist[next_d].push(pred);
+                q.push_back(pred);
+            }
+        }
+    }
+
+    // Phase B: Repair ONLY the remaining `can_reach_goal` states via layered backward BFS
+    // over all safe actions from the already-proper set.
+    let mut cur_wave: Vec<usize> = Vec::new();
+    let mut next_wave: Vec<usize> = Vec::new();
+    let mut d = 0usize;
+    loop {
+        if d < phase_a_by_dist.len() {
+            cur_wave.extend_from_slice(&phase_a_by_dist[d]);
+        }
+        if cur_wave.is_empty() {
+            if d >= phase_a_by_dist.len() {
+                break;
+            }
+            d += 1;
+            continue;
+        }
+        for u in cur_wave.drain(..) {
+            for &(pred, ai) in &rev_adj[u] {
+                if reachable[pred] || !can_reach_goal[pred] {
+                    continue;
+                }
+                if action_is_safe(&graph.actions[pred][ai], can_reach_goal) {
+                    reachable[pred] = true;
+                    policy[pred] = Some(ai);
+                    dist[pred] = d + 1;
+                    next_wave.push(pred);
+                }
+            }
+        }
+        std::mem::swap(&mut cur_wave, &mut next_wave);
+        d += 1;
+    }
+
+    // Distance-based finite seed for iter-1 ChoiceReveal linearization (`0.0` at goals, strictly increasing outward).
+    let mut values = vec![f64::INFINITY; n];
+    for s in 0..n {
+        if graph.is_goal[s] {
+            values[s] = 0.0;
+        } else if reachable[s] {
+            values[s] = dist[s] as f64;
+        }
+    }
+
+    (reachable, policy, values)
+}
+
+/// Core Howard Policy Iteration loop + final post-solve Bellman optimality verification.
+fn run_howard_pi(
+    graph: &MdpGraph,
+    mut reachable: Vec<bool>,
+    mut policy: Vec<Option<usize>>,
+    mut values: Vec<f64>,
+    cold_fallback: Option<(&[bool], &[Vec<(usize, usize)>])>,
+) -> Result<PolicySolution> {
+    let n = graph.num_states();
+    let mut solvable_states = reachable.iter().filter(|&&r| r).count();
+
     // Step 2: Howard's Policy Iteration (with exact ChoiceReveal fixed-point + Bellman residual check)
     let max_iters = 200;
     let mut iterations = 0;
     let mut converged = false;
     let mut last_residual = f64::INFINITY;
+    let mut fallback_used = false;
 
     for iter in 1..=max_iters {
         iterations = iter;
 
         // 2a. Policy Evaluation: solve (I - P_pi) V = c_pi via induced-policy Tarjan SCCs.
-        evaluate_policy_scc(graph, &policy, &reachable, &mut values)?;
+        if let Err(err) = evaluate_policy_scc(graph, &policy, &reachable, &mut values) {
+            if iter == 1
+                && !fallback_used
+                && let Some((can_reach_goal, rev_adj)) = cold_fallback
+            {
+                fallback_used = true;
+                let (cold_reach, cold_pol, cold_vals) =
+                    build_cold_proper_policy(graph, can_reach_goal, rev_adj);
+                reachable = cold_reach;
+                policy = cold_pol;
+                values = cold_vals;
+                solvable_states = reachable.iter().filter(|&&r| r).count();
+                evaluate_policy_scc(graph, &policy, &reachable, &mut values)?;
+            } else {
+                return Err(err);
+            }
+        }
 
         // 2b. Policy Improvement + Bellman Residual Check
         // Checking `|values[s] - best_q|` guarantees we NEVER stop early when an internal
@@ -389,6 +565,36 @@ pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
         solvable_states,
         bellman_residual: max_abs_residual,
     })
+}
+
+/// Solve the Stochastic Shortest Path MDP via Howard's Policy Iteration
+/// with induced-policy Tarjan SCC decomposition and exact sparse linear evaluation.
+pub fn solve_policy_iteration(graph: &MdpGraph) -> Result<PolicySolution> {
+    let (can_reach_goal, rev_adj) = compute_solvable_mask(graph)?;
+    let (reachable, policy, values) = build_cold_proper_policy(graph, &can_reach_goal, &rev_adj);
+    run_howard_pi(graph, reachable, policy, values, None)
+}
+
+/// Solve the Stochastic Shortest Path MDP via Warm-Started Howard's Policy Iteration.
+///
+/// Retains every valid, safe, goal-reaching action from `seed_policy` (eliminating improper cycles
+/// via backward BFS from goal states over seeded edges), repairs only the remaining solvable states
+/// via layered backward BFS, and automatically falls back to cold BFS initialization if a rare
+/// `ChoiceReveal` linearization cycle occurs on iteration 1.
+pub fn solve_policy_iteration_warm_started(
+    graph: &MdpGraph,
+    seed_policy: &[Option<usize>],
+) -> Result<PolicySolution> {
+    let (can_reach_goal, rev_adj) = compute_solvable_mask(graph)?;
+    let (reachable, policy, values) =
+        build_warm_proper_policy(graph, &can_reach_goal, &rev_adj, seed_policy);
+    run_howard_pi(
+        graph,
+        reachable,
+        policy,
+        values,
+        Some((&can_reach_goal, &rev_adj)),
+    )
 }
 
 /// Solve `(I - P_pi) V = c_pi` by decomposing the induced policy graph `G_pi` into

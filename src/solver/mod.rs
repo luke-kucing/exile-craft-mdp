@@ -1,10 +1,12 @@
 pub mod analytics;
 pub mod benchmark;
 pub mod graph;
+pub mod human_regret;
 pub mod lao_star;
 pub mod late_refinement;
 pub mod optimal_stopping;
 pub mod policy_iteration;
+pub mod policy_rag;
 pub mod profiler;
 pub mod residual;
 pub mod risk;

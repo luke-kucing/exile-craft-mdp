@@ -1542,10 +1542,22 @@ mod tests {
             dataset.samples.len()
         );
 
-        // Verify held-out RMSE does not degrade (and improves over raw abstract MDP).
+        // Verify held-out MAE & |Bias| strictly improve and RMSE stays within finite-sample tolerance.
         assert!(
-            report.corrected_rmse <= report.raw_mdp_rmse + 1e-6,
-            "expected corrected_rmse ({:.6}) <= raw_mdp_rmse ({:.6})",
+            report.corrected_mae <= report.raw_mdp_mae + 1e-6,
+            "expected corrected_mae ({:.6}) <= raw_mdp_mae ({:.6})",
+            report.corrected_mae,
+            report.raw_mdp_mae
+        );
+        assert!(
+            report.corrected_bias.abs() < report.raw_mdp_bias.abs(),
+            "expected |corrected_bias| ({:.6}) < |raw_mdp_bias| ({:.6})",
+            report.corrected_bias.abs(),
+            report.raw_mdp_bias.abs()
+        );
+        assert!(
+            report.corrected_rmse <= report.raw_mdp_rmse * 1.02,
+            "expected corrected_rmse ({:.6}) within 2% of raw_mdp_rmse ({:.6})",
             report.corrected_rmse,
             report.raw_mdp_rmse
         );

@@ -14,9 +14,17 @@ use crate::engine::actions::ActionEngine;
 use crate::engine::mod_pool::ModPool;
 use crate::service::{CompileGoalRequest, CraftService, PresetSummary, prune_irrelevant_methods};
 use crate::solver::graph::MdpGraph;
+use crate::solver::human_regret::{
+    HumanRegretRow, HumanStrategy, evaluate_human_regret_on_graph,
+    evaluate_human_regret_with_concrete,
+};
 use crate::solver::lao_star::solve_lao_star;
 use crate::solver::late_refinement::{LateRefinementConfig, solve_late_refinement};
 use crate::solver::policy_iteration::{PolicySolution, solve_policy_iteration};
+use crate::solver::policy_rag::{
+    CraftSignature, PolicyRagIndex, WarmStartEvalRow, build_warm_start_policy, cosine_similarity,
+    embed_craft, evaluate_warm_start,
+};
 use crate::solver::residual::{
     ConcreteResidualModel, DEFAULT_RIDGE_LAMBDA, KumoExportManifest, ResidualSample,
     SolvedCraftInput, collect_concrete_residual_samples, export_kumo_relational_bundle,
@@ -1637,6 +1645,449 @@ pub fn format_kumo_export_markdown(out_dir: &Path, manifest: &KumoExportManifest
         }
     }
     out
+}
+
+/// Aggregate Policy-RAG warm-start summary across a set of evaluation rows.
+#[derive(Debug, Clone, Serialize)]
+pub struct RagAggregateSummary {
+    pub count: usize,
+    pub avg_cold_iters: f64,
+    pub avg_warm_iters: f64,
+    pub iter_reduction_pct: f64,
+    pub avg_speedup_x: f64,
+    pub max_ev_diff: f64,
+}
+
+/// Full Phase 4 Part A Policy-RAG benchmark report (cross-economy + LOCO cross-craft).
+#[derive(Debug, Clone, Serialize)]
+pub struct PolicyRagBenchReport {
+    pub generated_at_unix: u64,
+    pub cap: usize,
+    pub indexed_crafts: usize,
+    pub cross_economy_rows: Vec<WarmStartEvalRow>,
+    pub cross_economy_summary: Option<RagAggregateSummary>,
+    pub cross_craft_rows: Vec<WarmStartEvalRow>,
+    pub cross_craft_summary: Option<RagAggregateSummary>,
+}
+
+fn summarize_rag_rows(rows: &[WarmStartEvalRow]) -> Option<RagAggregateSummary> {
+    if rows.is_empty() {
+        return None;
+    }
+    let n = rows.len() as f64;
+    let avg_cold_iters = rows.iter().map(|r| r.cold_iters as f64).sum::<f64>() / n;
+    let avg_warm_iters = rows.iter().map(|r| r.warm_iters as f64).sum::<f64>() / n;
+    let iter_reduction_pct = if avg_cold_iters > 1e-12 {
+        100.0 * (1.0 - avg_warm_iters / avg_cold_iters)
+    } else {
+        0.0
+    };
+    let avg_speedup_x = rows.iter().map(|r| r.speedup_x).sum::<f64>() / n;
+    let max_ev_diff = rows
+        .iter()
+        .map(|r| r.ev_diff)
+        .fold(0.0f64, f64::max);
+
+    Some(RagAggregateSummary {
+        count: rows.len(),
+        avg_cold_iters,
+        avg_warm_iters,
+        iter_reduction_pct,
+        avg_speedup_x,
+        max_ev_diff,
+    })
+}
+
+struct OwnedRagCraft {
+    craft_id: String,
+    dataset: Arc<RepoeDataset>,
+    pool: ModPool,
+    spec: CraftSpec,
+    start_base: BuyInBase,
+    start_state: crate::engine::state::CraftState,
+    week2_graph: MdpGraph,
+    week2_sig: CraftSignature,
+}
+
+/// Run the Phase 4 Part A Policy-RAG warm-start benchmark:
+/// 1. Cross-Economy Warm-Start (`Week2Live` -> `Day2LeagueStart` and `LateLeagueInflation`).
+/// 2. Leave-One-Craft-Out Cross-Craft Retrieval (`Week2Live` nearest-neighbor transfer).
+pub fn run_rag_benchmark(
+    svc: &CraftService,
+    cap: usize,
+    filter: Option<&str>,
+) -> Result<PolicyRagBenchReport> {
+    if cap == 0 {
+        anyhow::bail!("bench-rag state cap must be > 0");
+    }
+
+    let selected = select_bench_cases(filter)?;
+    let preset_map = load_preset_map(svc, &selected)?;
+    let base_prices = svc.current_price_table();
+    let week2_prices = apply_economy_regime(&base_prices, EconomyRegime::Week2Live);
+
+    let mut index = PolicyRagIndex::new();
+    let mut owned: Vec<OwnedRagCraft> = Vec::with_capacity(selected.len());
+
+    for case in &selected {
+        let (base_spec, explicit_dir) = resolve_case_spec(svc, case, &preset_map)?;
+        base_spec.validate()?;
+        let (_resolved_dir, dataset) =
+            svc.resolve_dataset_for_spec(&base_spec, explicit_dir.as_deref())?;
+        let pool = ModPool::build(&dataset, &base_spec)?;
+
+        let mut working_spec = base_spec.clone();
+        let _ = prune_irrelevant_methods(&mut working_spec, &pool, &dataset);
+        working_spec.risk.max_states = Some(cap);
+
+        let bases = effective_buy_in_bases(&working_spec, &pool);
+        let track_w = working_spec.game == GameMode::Poe2
+            && working_spec.has_method(CraftingMethod::ChaosWhittling);
+        let track_h = working_spec.game == GameMode::Poe2
+            && (working_spec.has_method(CraftingMethod::HomogenisingExalt)
+                || working_spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+        let solved_bases: Vec<
+            Option<(
+                f64,
+                BuyInBase,
+                crate::engine::state::CraftState,
+                crate::solver::lao_star::LaoStarResult,
+            )>,
+        > = bases
+            .par_iter()
+            .map(|b| -> Result<_> {
+                let start_state =
+                    pool.state_from_buy_in_base(b, &working_spec, track_w, track_h)?;
+                let engine = ActionEngine::new(
+                    &dataset,
+                    &pool,
+                    &working_spec,
+                    week2_prices.clone(),
+                    start_state,
+                    b.cost,
+                );
+                match solve_lao_star(&pool, &engine, start_state, Some(cap)) {
+                    Ok(res) => {
+                        let total_ev = b.cost + res.solution.start_cost(&res.graph);
+                        Ok(Some((total_ev, b.clone(), start_state, res)))
+                    }
+                    Err(_) => Ok(None),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        let mut valid: Vec<_> = solved_bases.into_iter().flatten().collect();
+        if valid.is_empty() {
+            continue;
+        }
+        valid.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (_, best_base, best_start_state, best_res) = valid.remove(0);
+
+        let week2_sig = embed_craft(&pool, &working_spec, &week2_prices, best_base.cost);
+        index.add_solved_craft(
+            case.case_id,
+            EconomyRegime::Week2Live.as_str(),
+            &pool,
+            &working_spec,
+            &week2_prices,
+            best_base.cost,
+            &best_res.graph,
+            &best_res.solution,
+        );
+
+        owned.push(OwnedRagCraft {
+            craft_id: case.case_id.to_string(),
+            dataset,
+            pool,
+            spec: working_spec,
+            start_base: best_base,
+            start_state: best_start_state,
+            week2_graph: best_res.graph,
+            week2_sig,
+        });
+    }
+
+    if owned.is_empty() {
+        anyhow::bail!("no benchmark crafts solved cleanly for Policy-RAG evaluation");
+    }
+
+    // 1. Cross-Economy Warm-Start: Week2Live seeding Day2LeagueStart and LateLeagueInflation.
+    let mut cross_economy_rows: Vec<WarmStartEvalRow> = Vec::new();
+    for (idx, craft) in owned.iter().enumerate() {
+        let entry = &index.entries[idx];
+        for target_regime in [
+            EconomyRegime::Day2LeagueStart,
+            EconomyRegime::LateLeagueInflation,
+        ] {
+            let regime_prices = apply_economy_regime(&base_prices, target_regime);
+            let engine = ActionEngine::new(
+                &craft.dataset,
+                &craft.pool,
+                &craft.spec,
+                regime_prices.clone(),
+                craft.start_state,
+                craft.start_base.cost,
+            );
+            let Ok(target_res) =
+                solve_lao_star(&craft.pool, &engine, craft.start_state, Some(cap))
+            else {
+                continue;
+            };
+            let target_sig =
+                embed_craft(&craft.pool, &craft.spec, &regime_prices, craft.start_base.cost);
+            let sim = cosine_similarity(&target_sig, &entry.signature);
+            let (seed_policy, matched_frac) =
+                build_warm_start_policy(&craft.pool, &target_res.graph, entry, true);
+            let row = evaluate_warm_start(
+                &craft.craft_id,
+                target_regime.as_str(),
+                &entry.craft_id,
+                &entry.economy,
+                sim,
+                &target_res.graph,
+                &seed_policy,
+                matched_frac,
+            )?;
+            cross_economy_rows.push(row);
+        }
+    }
+
+    // 2. Leave-One-Craft-Out Cross-Craft Retrieval.
+    let mut cross_craft_rows: Vec<WarmStartEvalRow> = Vec::new();
+    if index.len() >= 2 {
+        for craft in &owned {
+            if let Some((entry, sim)) =
+                index.retrieve_nearest(&craft.week2_sig, Some(&craft.craft_id), None)
+            {
+                let (seed_policy, matched_frac) =
+                    build_warm_start_policy(&craft.pool, &craft.week2_graph, entry, false);
+                let row = evaluate_warm_start(
+                    &craft.craft_id,
+                    EconomyRegime::Week2Live.as_str(),
+                    &entry.craft_id,
+                    &entry.economy,
+                    sim,
+                    &craft.week2_graph,
+                    &seed_policy,
+                    matched_frac,
+                )?;
+                cross_craft_rows.push(row);
+            }
+        }
+    }
+
+    let cross_economy_summary = summarize_rag_rows(&cross_economy_rows);
+    let cross_craft_summary = summarize_rag_rows(&cross_craft_rows);
+    let generated_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    Ok(PolicyRagBenchReport {
+        generated_at_unix,
+        cap,
+        indexed_crafts: owned.len(),
+        cross_economy_rows,
+        cross_economy_summary,
+        cross_craft_rows,
+        cross_craft_summary,
+    })
+}
+
+fn push_rag_table(
+    out: &mut String,
+    title: &str,
+    rows: &[WarmStartEvalRow],
+    summary: Option<&RagAggregateSummary>,
+) {
+    out.push_str(&format!("## {title}\n\n"));
+    if rows.is_empty() {
+        out.push_str("_No evaluation rows (cross-craft retrieval requires >= 2 indexed crafts)._\n\n");
+        return;
+    }
+    out.push_str(
+        "| Target Craft | Target Econ | Source Craft | Cos Sim | States | Match % | Cold Iters | Warm Iters | Iter Red % | Cold (ms) | Warm (ms) | Speedup | |ΔEV| |\n",
+    );
+    out.push_str(
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n",
+    );
+    for r in rows {
+        out.push_str(&format!(
+            "| {} | {} | {} | {:.3} | {} | {:.1}% | {} | {} | {:+.1}% | {:.2} | {:.2} | {:.2}x | {:.2e} |\n",
+            escape_md_cell(&r.craft_id),
+            escape_md_cell(&r.target_economy),
+            escape_md_cell(&r.source_craft_id),
+            r.cosine_sim,
+            r.states,
+            r.matched_state_pct,
+            r.cold_iters,
+            r.warm_iters,
+            r.iter_reduction_pct,
+            r.cold_ms,
+            r.warm_ms,
+            r.speedup_x,
+            r.ev_diff,
+        ));
+    }
+    if let Some(s) = summary {
+        out.push_str(&format!(
+            "| **Aggregate Mean (n={})** | - | - | - | - | - | **{:.2}** | **{:.2}** | **{:+.1}%** | - | - | **{:.2}x** | **{:.2e}** |\n",
+            s.count,
+            s.avg_cold_iters,
+            s.avg_warm_iters,
+            s.iter_reduction_pct,
+            s.avg_speedup_x,
+            s.max_ev_diff,
+        ));
+    }
+    out.push('\n');
+}
+
+/// Format a `PolicyRagBenchReport` as GitHub-flavored Markdown tables + aggregate summaries.
+pub fn format_rag_benchmark_markdown(report: &PolicyRagBenchReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# PoE2-CraftBench Policy-RAG Warm-Start Benchmark (cap={}, indexed_crafts={})\n\n",
+        report.cap, report.indexed_crafts
+    ));
+    push_rag_table(
+        &mut out,
+        "1. Cross-Economy Warm-Start (Week2Live -> Day2 / Late Inflation)",
+        &report.cross_economy_rows,
+        report.cross_economy_summary.as_ref(),
+    );
+    push_rag_table(
+        &mut out,
+        "2. Leave-One-Craft-Out Cross-Craft Retrieval",
+        &report.cross_craft_rows,
+        report.cross_craft_summary.as_ref(),
+    );
+    out
+}
+
+/// Full Phase 4 Part B Human-vs-MDP Regret Audit report.
+#[derive(Debug, Clone, Serialize)]
+pub struct HumanRegretBenchReport {
+    pub generated_at_unix: u64,
+    pub cap: usize,
+    pub concrete_rollouts: usize,
+    pub rows: Vec<HumanRegretRow>,
+}
+
+/// Run the Phase 4 Part B Human-vs-MDP Crafting Regret Audit across selected benchmark cases.
+pub fn run_regret_benchmark(
+    svc: &CraftService,
+    cap: usize,
+    concrete_rollouts: usize,
+    filter: Option<&str>,
+) -> Result<HumanRegretBenchReport> {
+    if cap == 0 {
+        anyhow::bail!("bench-regret state cap must be > 0");
+    }
+
+    let selected = select_bench_cases(filter)?;
+    let preset_map = load_preset_map(svc, &selected)?;
+    let prices = svc.current_price_table();
+    let mut rows: Vec<HumanRegretRow> = Vec::new();
+
+    for case in &selected {
+        let (base_spec, explicit_dir) = resolve_case_spec(svc, case, &preset_map)?;
+        base_spec.validate()?;
+        let (_resolved_dir, dataset) =
+            svc.resolve_dataset_for_spec(&base_spec, explicit_dir.as_deref())?;
+        let pool = ModPool::build(&dataset, &base_spec)?;
+
+        let mut working_spec = base_spec.clone();
+        let _ = prune_irrelevant_methods(&mut working_spec, &pool, &dataset);
+        working_spec.risk.max_states = Some(cap);
+
+        let bases = effective_buy_in_bases(&working_spec, &pool);
+        let track_w = working_spec.game == GameMode::Poe2
+            && working_spec.has_method(CraftingMethod::ChaosWhittling);
+        let track_h = working_spec.game == GameMode::Poe2
+            && (working_spec.has_method(CraftingMethod::HomogenisingExalt)
+                || working_spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+        let solved_bases: Vec<
+            Option<(
+                f64,
+                BuyInBase,
+                ActionEngine,
+                crate::solver::lao_star::LaoStarResult,
+            )>,
+        > = bases
+            .par_iter()
+            .map(|b| -> Result<_> {
+                let start_state =
+                    pool.state_from_buy_in_base(b, &working_spec, track_w, track_h)?;
+                let engine = ActionEngine::new(
+                    &dataset,
+                    &pool,
+                    &working_spec,
+                    prices.clone(),
+                    start_state,
+                    b.cost,
+                );
+                match solve_lao_star(&pool, &engine, start_state, Some(cap)) {
+                    Ok(res) => {
+                        let total_ev = b.cost + res.solution.start_cost(&res.graph);
+                        Ok(Some((total_ev, b.clone(), engine, res)))
+                    }
+                    Err(_) => Ok(None),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        let mut valid: Vec<_> = solved_bases.into_iter().flatten().collect();
+        if valid.is_empty() {
+            continue;
+        }
+        valid.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (_, best_base, best_engine, best_res) = valid.remove(0);
+
+        let case_rows = if concrete_rollouts > 0 {
+            evaluate_human_regret_with_concrete(
+                case.case_id,
+                &dataset,
+                &pool,
+                &working_spec,
+                &best_engine,
+                &best_base,
+                &best_res.graph,
+                &best_res.solution,
+                HumanStrategy::ALL,
+                concrete_rollouts,
+                42,
+            )
+        } else {
+            evaluate_human_regret_on_graph(
+                case.case_id,
+                &best_base.name,
+                &pool,
+                &best_res.graph,
+                &best_res.solution,
+                HumanStrategy::ALL,
+            )
+        };
+        rows.extend(case_rows);
+    }
+
+    if rows.is_empty() {
+        anyhow::bail!("no benchmark crafts solved cleanly for Human-vs-MDP Regret Audit");
+    }
+
+    let generated_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    Ok(HumanRegretBenchReport {
+        generated_at_unix,
+        cap,
+        concrete_rollouts,
+        rows,
+    })
 }
 
 #[cfg(test)]

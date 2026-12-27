@@ -25,9 +25,11 @@ use exile_craft_mdp::service::CraftService;
 use exile_craft_mdp::solver::analytics::{analyze_policy, run_mechanic_ablation};
 use exile_craft_mdp::solver::benchmark::{
     format_bench_markdown, format_kumo_export_markdown, format_pareto_markdown,
-    format_train_steering_markdown, run_export_kumo, run_pareto_sweep, run_solver_benchmark,
+    format_rag_benchmark_markdown, format_train_steering_markdown, run_export_kumo,
+    run_pareto_sweep, run_rag_benchmark, run_regret_benchmark, run_solver_benchmark,
     run_train_steering,
 };
+use exile_craft_mdp::solver::human_regret::format_human_regret_markdown;
 use exile_craft_mdp::solver::graph::{IndexedTransition, MdpGraph};
 use exile_craft_mdp::solver::policy_iteration::solve_policy_iteration;
 use exile_craft_mdp::solver::profiler::{profile_budget_policy, profile_stationary_policy};
@@ -262,6 +264,40 @@ enum Commands {
         #[arg(long)]
         filter: Option<String>,
     },
+
+    /// Run Phase 4 Policy-RAG cross-economy & LOCO cross-craft warm-start benchmark
+    BenchRag {
+        /// State cap per craft solve (LAO* with method pruning)
+        #[arg(long, default_value_t = 3000)]
+        cap: usize,
+
+        /// Optional substring filter on benchmark case ID or label
+        #[arg(long)]
+        filter: Option<String>,
+
+        /// Optional output path for the JSON Policy-RAG report
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Run Phase 4 Human-vs-MDP Crafting Regret Audit across 6 community strategies
+    BenchRegret {
+        /// State cap per craft solve (LAO* with method pruning)
+        #[arg(long, default_value_t = 4000)]
+        cap: usize,
+
+        /// Optional concrete RePoE Monte Carlo rollouts per strategy (0 = exact analytical only)
+        #[arg(long, default_value_t = 0)]
+        concrete_rollouts: usize,
+
+        /// Optional substring filter on benchmark case ID or label
+        #[arg(long)]
+        filter: Option<String>,
+
+        /// Optional output path for the JSON Human Regret report
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -431,6 +467,59 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // `bench-rag` runs Policy-RAG cross-economy & LOCO cross-craft warm-start evaluation.
+    if let Commands::BenchRag { cap, filter, out } = cli.command {
+        let svc = CraftService::new(CraftService::discover_root())?;
+        let report = run_rag_benchmark(&svc, cap, filter.as_deref())?;
+        if let Some(out_path) = out {
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            fs::write(&out_path, serde_json::to_string_pretty(&report)?).with_context(|| {
+                format!("failed to write Policy-RAG report to {}", out_path.display())
+            })?;
+        }
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print!("{}", format_rag_benchmark_markdown(&report));
+        }
+        return Ok(());
+    }
+
+    // `bench-regret` runs the exact analytical (+ optional concrete) Human-vs-MDP Regret Audit.
+    if let Commands::BenchRegret {
+        cap,
+        concrete_rollouts,
+        filter,
+        out,
+    } = cli.command
+    {
+        let svc = CraftService::new(CraftService::discover_root())?;
+        let report = run_regret_benchmark(&svc, cap, concrete_rollouts, filter.as_deref())?;
+        if let Some(out_path) = out {
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            fs::write(&out_path, serde_json::to_string_pretty(&report)?).with_context(|| {
+                format!(
+                    "failed to write Human Regret report to {}",
+                    out_path.display()
+                )
+            })?;
+        }
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print!("{}", format_human_regret_markdown(&report.rows));
+        }
+        return Ok(());
+    }
+
     let dataset = RepoeDataset::load(&cli.repoe_dir, cli.weights.as_deref())?;
 
     let load_prices = |game: GameMode| -> Result<PriceTable> {
@@ -531,7 +620,9 @@ fn main() -> Result<()> {
         | Commands::BenchSolvers { .. }
         | Commands::BenchPareto { .. }
         | Commands::TrainSteering { .. }
-        | Commands::ExportKumo { .. } => {
+        | Commands::ExportKumo { .. }
+        | Commands::BenchRag { .. }
+        | Commands::BenchRegret { .. } => {
             unreachable!("handled before RepoeDataset::load")
         }
     }
