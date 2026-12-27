@@ -32,7 +32,8 @@ export function ProfitScannerTab({ presets, prices, onOpenInPlanner }: Props) {
           p.id.includes("siphoning_wand_1_0") ||
           p.id.includes("heavy_trap_ilvl80") ||
           p.id.includes("gemini_bow") ||
-          p.id.includes("solar_amulet");
+          p.id.includes("solar_amulet") ||
+          p.id.includes("_tablet_");
       }
       return init;
     });

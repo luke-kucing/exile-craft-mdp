@@ -58,6 +58,12 @@ pub struct ModFamily {
 pub struct ModPool {
     pub base: BaseItem,
     pub ilvl: u32,
+    /// Maximum Rare prefixes (`2` for Precursor Tablets & Jewels, `3` for standard gear).
+    pub max_prefixes: u8,
+    /// Maximum Rare suffixes (`2` for Precursor Tablets & Jewels, `3` for standard gear).
+    pub max_suffixes: u8,
+    /// True for PoE2 Precursor Tablets (`TowerAugmentation` / `domain == "tablet"`).
+    pub is_tablet: bool,
     pub all_mods: Vec<ModDef>,
     pub regular_families: Vec<ModFamily>,
     pub desecrated_families: Vec<ModFamily>,
@@ -182,6 +188,14 @@ impl ModPool {
             whittle_threshold_ilvl = 1;
         }
 
+        let is_tablet = base.domain == "tablet"
+            || base.item_class.eq_ignore_ascii_case("TowerAugmentation")
+            || base.tags.iter().any(|t| t == "tower_augment");
+        let is_jewel = base.item_class.eq_ignore_ascii_case("Jewel")
+            || base.item_class.eq_ignore_ascii_case("AbyssJewel")
+            || base.tags.iter().any(|t| t == "jewel");
+        let (max_prefixes, max_suffixes) = if is_tablet || is_jewel { (2, 2) } else { (3, 3) };
+
         let goal = GoalEvaluator {
             targets: targets.clone(),
             required_mask,
@@ -190,6 +204,8 @@ impl ModPool {
             suffix_target_mask,
             min_open_prefixes: spec.goal.min_open_prefixes,
             min_open_suffixes: spec.goal.min_open_suffixes,
+            max_prefixes,
+            max_suffixes,
             whittle_threshold_ilvl,
         };
 
@@ -219,6 +235,9 @@ impl ModPool {
         Ok(Self {
             base,
             ilvl: spec.ilvl,
+            max_prefixes,
+            max_suffixes,
+            is_tablet,
             all_mods,
             regular_families,
             desecrated_families,
@@ -242,10 +261,10 @@ impl ModPool {
         }
         let req_p = (self.goal.required_mask & self.goal.prefix_target_mask).count_ones() as u8;
         let req_s = (self.goal.required_mask & self.goal.suffix_target_mask).count_ones() as u8;
-        if state.fractured.junk_p + req_p + self.goal.min_open_prefixes > 3 {
+        if state.fractured.junk_p + req_p + self.goal.min_open_prefixes > self.max_prefixes {
             return true;
         }
-        if state.fractured.junk_s + req_s + self.goal.min_open_suffixes > 3 {
+        if state.fractured.junk_s + req_s + self.goal.min_open_suffixes > self.max_suffixes {
             return true;
         }
         if (state.fractured.blocked_target_mask & self.goal.required_mask) != 0 {
@@ -284,6 +303,9 @@ impl ModPool {
         Self {
             base: self.base.clone(),
             ilvl: self.ilvl,
+            max_prefixes: self.max_prefixes,
+            max_suffixes: self.max_suffixes,
+            is_tablet: self.is_tablet,
             all_mods,
             regular_families,
             desecrated_families,
@@ -362,8 +384,8 @@ impl ModPool {
     ) -> Vec<(RollOutcome, f64)> {
         self.roll_distribution_with_slots(
             state,
-            state.open_p,
-            state.open_s,
+            state.open_p_for_rare_cap(self.max_prefixes),
+            state.open_s_for_rare_cap(self.max_suffixes),
             allowed_side,
             orb_floor,
             homogenise_tag_mask,

@@ -100,6 +100,59 @@ Item Level: 84
 +42% to Fire Resistance
 +38% to Cold Resistance`;
 
+const SAMPLE_BREACH_TABLET = `Item Class: TowerAugmentation
+Rarity: Rare
+Wraeclast Decree
+Breach Tablet
+--------
+Uses Remaining: 10
+Item Level: 82
+--------
+Adds a Breach to a Map (implicit)
+--------
+10% increased Rarity of Items found in your Maps
+6% increased Pack Size
+12% increased Breach Monster Density`;
+
+const SAMPLE_DELIRIUM_TABLET = `Item Class: TowerAugmentation
+Rarity: Rare
+Shattered Decree
+Delirium Tablet
+--------
+Uses Remaining: 10
+Item Level: 82
+--------
+Adds a Mirror of Delirium to a Map (implicit)
+--------
+6% increased Pack Size
+24% increased Simulacrum Splinter stack size`;
+
+const SAMPLE_RITUAL_TABLET = `Item Class: TowerAugmentation
+Rarity: Rare
+Crimson Decree
+Ritual Tablet
+--------
+Uses Remaining: 10
+Item Level: 82
+--------
+Adds Ritual Altars to a Map (implicit)
+--------
+10% increased Rarity of Items found in your Maps
+Reroll Favours at Ritual Altars 2 additional times`;
+
+const SAMPLE_ABYSS_TABLET = `Item Class: TowerAugmentation
+Rarity: Rare
+Chasm Decree
+Abyss Tablet
+--------
+Uses Remaining: 10
+Item Level: 82
+--------
+Adds an Abyss to a Map (implicit)
+--------
+6% increased Pack Size
+Area contains 1 additional Abyss`;
+
 function cleanBaseForSpec(spec: CraftSpec): string {
   const cleanName = spec.base_item.split("(")[0].trim();
   const isNormalStart =
@@ -119,6 +172,10 @@ function sampleForSpec(spec: CraftSpec): string {
   if (b.includes("wand")) return SAMPLE_WAND;
   if (b.includes("breach ring")) return SAMPLE_BREACH_RING;
   if (b.includes("amethyst ring")) return SAMPLE_AMETHYST_RING;
+  if (b.includes("breach tablet")) return SAMPLE_BREACH_TABLET;
+  if (b.includes("delirium tablet")) return SAMPLE_DELIRIUM_TABLET;
+  if (b.includes("ritual tablet")) return SAMPLE_RITUAL_TABLET;
+  if (b.includes("abyss tablet")) return SAMPLE_ABYSS_TABLET;
   return cleanBaseForSpec(spec);
 }
 
@@ -340,6 +397,11 @@ export function LiveCompanionTab({
                     <strong style={{ color: "var(--text)" }}>{activeSpec.base_item}</strong> · ilvl{" "}
                     <span className="num">{activeSpec.ilvl}</span> ·{" "}
                     <span>{activeSpec.enabled_methods.length} methods</span>
+                    {activeSpec.base_item.toLowerCase().includes("tablet") && (
+                      <span className="badge badge-crafted" style={{ marginLeft: 6 }}>
+                        2P / 2S Tablet
+                      </span>
+                    )}
                   </div>
                   {activePreset && !useCustom && (
                     <button

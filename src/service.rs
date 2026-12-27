@@ -630,6 +630,40 @@ impl CraftService {
                     10_000
                 };
             for base in ds.base_items.values() {
+                if base.name.trim().is_empty() {
+                    continue;
+                }
+                if matches!(
+                    base.item_class.as_str(),
+                    "StackableCurrency"
+                        | "Currency"
+                        | "SkillGem"
+                        | "SupportGem"
+                        | "MetaGem"
+                        | "Active Skill Gem"
+                        | "Support Skill Gem"
+                        | "UncutSkillGem"
+                        | "UncutSupportGem"
+                        | "UncutSpiritGem"
+                        | "QuestItem"
+                        | "HideoutDoodad"
+                        | "Microtransaction"
+                        | "MapFragment"
+                        | "DivinationCard"
+                        | "InstanceLocalItem"
+                        | "PinnacleKey"
+                        | "Omen"
+                        | "SoulCore"
+                        | "Rune"
+                        | "Socketable"
+                        | "ExpeditionLogbook"
+                        | "VaultKey"
+                        | "TrialCoin"
+                        | "Barya"
+                        | "Ultimatum"
+                ) {
+                    continue;
+                }
                 let entry = BaseItemCatalogEntry {
                     name: base.name.clone(),
                     item_class: base.item_class.clone(),
@@ -948,7 +982,11 @@ impl CraftService {
             unit: prices.unit.clone(),
             exchange_rates: prices.exchange_rates.clone(),
             abstract_state: abs_state,
-            abstract_state_label: abs_state.describe(&pool.goal.targets),
+            abstract_state_label: abs_state.describe_with_cap(
+                &pool.goal.targets,
+                pool.max_prefixes,
+                pool.max_suffixes,
+            ),
             abstract_policy_value: abs_val,
             abstract_policy_value_formatted: prices.format_multi_currency(abs_val),
             solve_ms: t0.elapsed().as_secs_f64() * 1000.0,
@@ -1276,7 +1314,11 @@ fn extract_playbook(
 
         rows.push(PlaybookRow {
             milestone_hits: pool.goal.target_hits(&graph.states[sid]),
-            state_label: graph.states[sid].describe(&pool.goal.targets),
+            state_label: graph.states[sid].describe_with_cap(
+                &pool.goal.targets,
+                pool.max_prefixes,
+                pool.max_suffixes,
+            ),
             remaining_ev: values[sid],
             remaining_ev_formatted: prices.format_multi_currency(values[sid]),
             action_name: act.name.clone(),
@@ -1339,6 +1381,14 @@ fn default_sell_price_for_preset(id: &str, spec: &CraftSpec) -> f64 {
         50.0
     } else if id.contains("solar_amulet") {
         25.0
+    } else if id.contains("ritual_tablet") {
+        4.5
+    } else if id.contains("delirium_tablet") {
+        3.0
+    } else if id.contains("abyss_tablet") {
+        3.5
+    } else if id.contains("breach_tablet") {
+        2.5
     } else if id.contains("gemini_bow") {
         20.0
     } else {

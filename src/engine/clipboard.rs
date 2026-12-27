@@ -95,6 +95,74 @@ fn semantic_stat_score(clean_lower: &str, m: &ModDef, nums: &[i64]) -> Option<i3
         (&["strength", "str"], &["requirements", "companion"], &["to strength"], &[]),
         (&["dexterity", "dex"], &["requirements", "companion"], &["to dexterity"], &[]),
         (&["impale", "bloodforgedimpaleextract"], &[], &["impale"], &[]),
+        // --- PoE2 Precursor Tablet Prefixes ---
+        (&["mapmonstereffectiveness", "map_monster_potency"], &["breach", "abyss"], &["monster effectiveness"], &["breach", "abyss"]),
+        (&["mapdroppeditemrarityincrease", "map_item_drop_rarity"], &["boss", "monolith", "exile", "torment"], &["increased rarity of items found in your maps"], &["boss"]),
+        (&["mappacksizeincrease", "map_pack_size"], &["delirium", "incursion", "beacon", "shrine", "strongbox"], &["increased pack size"], &["delirium", "beacon", "vaal"]),
+        (&["mapmagicpackincrease", "map_number_of_magic_packs"], &["rare", "ritual"], &["increased number of magic monsters"], &["rare", "ritual"]),
+        (&["maprarepackincrease", "map_number_of_rare_packs"], &["magic", "ritual", "abyss", "breach"], &["increased number of rare monsters"], &["magic", "ritual", "abyss", "breach"]),
+        (&["mapmonsterrarityincrease"], &["expedition"], &["magic and rare"], &["expedition"]),
+        (&["mapdroppedgoldincrease", "map_extra_gold"], &[], &["gold"], &[]),
+        (&["mapexperiencegainincrease", "map_experience_gain"], &["boss"], &["increased experience gain"], &["boss"]),
+        (&["mapadditionalchests", "rare_chest_amount"], &["incursion"], &["additional rare chest"], &["vaal"]),
+        (&["mapadditionalessence", "extra_monoliths"], &["chance", "boss"], &["additional essence"], &["chance", "boss"]),
+        (&["mapadditionalazmeriwisp", "extra_torment_spirits"], &["chance", "boss"], &["azmeri wisp"], &["chance", "boss"]),
+        (&["mapadditionalexile", "extra_exiles"], &["chance"], &["rogue exile"], &["chance"]),
+        (&["mapadditionalstonecircle", "extra_stone_circles"], &["chance"], &["stone circle"], &["chance"]),
+        // --- PoE2 Precursor Tablet Generic Suffixes ---
+        (&["mapdroppedmapsincrease", "map_item_drop_chance"], &["boss", "monolith", "exile", "torment"], &["waystones found"], &["boss"]),
+        (&["mapadditionalshrine", "shrine_chance"], &["boss"], &["shrine"], &["boss"]),
+        (&["mapadditionalstrongbox", "strongbox_chance"], &["boss", "expedition"], &["strongbox"], &["boss", "expedition"]),
+        (&["mapadditionalmodifier", "number_of_additional_mods"], &["unique", "rare"], &["additional modifier"], &["unique", "rare"]),
+        // --- Breach Tablet Suffixes ---
+        (&["breachhivebloodquantity", "breach_hiveblood"], &[], &["breach", "hiveblood"], &[]),
+        (&["breachwombgiftquantity", "breach_wombgift_quantity"], &[], &["wombgift", "quantity"], &[]),
+        (&["breachwombgiftlevelchance", "breach_wombgift_additional_item_level"], &[], &["wombgift", "level"], &[]),
+        (&["breachbosschance", "breaches_to_contain_boss"], &[], &["breach", "boss"], &[]),
+        (&["breachadditionalrares", "breach_enrage_x_additional_rare"], &[], &["breach", "rare monster"], &[]),
+        (&["breachraremonsterpotency", "breach_rare_monster_potency"], &[], &["breach", "effectiveness"], &[]),
+        (&["breachmonsterquantity", "breach_monster_quantity"], &[], &["breach", "monster density"], &[]),
+        (&["breachmonsterquantity", "breach_monster_quantity"], &[], &["breaches", "increased", "monsters"], &["rare", "boss"]),
+        // --- Delirium Tablet Suffixes ---
+        (&["deliriummonstersplinterincrease", "delirium_splinter_stack_size"], &[], &["simulacrum splinter"], &[]),
+        (&["deliriumfogdissipationdelay", "secondary_wave_delay"], &[], &["delirium", "before dissipating"], &[]),
+        (&["deliriumfogpersistence", "secondary_wave_acceleration"], &[], &["delirium", "dissipate", "slower"], &[]),
+        (&["deliriumdifficultyincrease", "encounter_monster_depth"], &[], &["delirium", "faster with distance"], &[]),
+        (&["deliriumpacksizeincrease", "affliction_pack_size"], &[], &["delirium", "pack size"], &[]),
+        (&["deliriumdoodadsincrease", "delirium_doodads"], &[], &["delirium", "fracturing mirror"], &[]),
+        (&["deliriumraremonsterpause", "pauses_delirium_mirror_timer"], &[], &["pauses", "delirium"], &[]),
+        (&["deliriumbosschance", "encounter_boss_chance"], &[], &["delirium", "unique boss"], &[]),
+        (&["deliriumadditionalshardschance", "delirium_special_event"], &[], &["delirium", "additional", "reward"], &[]),
+        // --- Ritual Tablet Suffixes ---
+        (&["ritualtributeincrease", "ritual_tribute"], &["cost", "defer"], &["tribute"], &["cost", "defer"]),
+        (&["ritualrerollcostincrease", "reroll_cost"], &[], &["rerolling favours", "less tribute"], &[]),
+        (&["ritualdefercostincrease", "defer_reward_tribute_cost"], &[], &["deferring favours", "less tribute"], &[]),
+        (&["ritualdeferspeed", "offered_again"], &[], &["deferred favours", "sooner"], &[]),
+        (&["ritualadditionalreroll", "additional_reward_rerolls"], &[], &["reroll favours", "additional time"], &[]),
+        (&["ritualchancefornocost", "cost_no_tribute"], &[], &["cost no tribute"], &[]),
+        (&["ritualomenchance", "ritual_omen_chance"], &[], &["favours", "omens"], &[]),
+        (&["ritualraremonsters", "ritual_magic_monsters"], &[], &["ritual", "magic monster"], &[]),
+        (&["ritualmagicmonsters", "ritual_rare_monsters"], &[], &["ritual", "rare monster"], &[]),
+        // --- Abyss Tablet Suffixes ---
+        (&["abyssmonsterincrease", "abyss_monster_spawn_amount"], &[], &["abyss", "more monsters"], &[]),
+        (&["abyssraremonsterincrease", "abyss_num_additional_rare"], &[], &["abyss", "additional rare"], &[]),
+        (&["abyssenhancedmonstersperchasm", "potency_+%_per_chasm"], &[], &["abyss", "effectiveness"], &[]),
+        (&["abyssdepthschance", "abyss_depths_chance"], &[], &["abyssal depths"], &[]),
+        (&["abyssadditionalchance", "num_extra_abysses"], &["4"], &["additional abyss"], &["4"]),
+        (&["abyss4additionalchance", "chance_for_4_additional_abysses"], &[], &["4 additional abyss"], &[]),
+        (&["abyssincreasedrewards", "abyss_no_reward_chance"], &[], &["abyss", "reward"], &[]),
+        (&["abyssextramodifiers", "abyssal_modifier_chance"], &[], &["abyssal modifier"], &[]),
+        (&["abyssextratickets", "abyss_ticket_chance"], &[], &["abyss", "omen"], &[]),
+        // --- Expedition / Overseer / Temple Tablet Suffixes ---
+        (&["expeditionlogbookincrease", "logbook_chance"], &[], &["logbook"], &[]),
+        (&["expeditionrunicmonsters", "elite_marker_count"], &[], &["runic monster"], &[]),
+        (&["expeditionexplosionradius", "explosion_area"], &[], &["explosive radius"], &[]),
+        (&["mapbossquantity", "boss_dropped_item_quantity"], &[], &["map boss", "quantity"], &[]),
+        (&["mapbossrarity", "boss_item_rarity"], &[], &["map boss", "rarity"], &[]),
+        (&["mapbossexperience", "boss_experience"], &[], &["map boss", "experience"], &[]),
+        (&["mapbosswaystonechance", "boss_bonus_map_drop_chance"], &[], &["map boss", "waystone"], &[]),
+        (&["incursionpacksize", "vaal_beacon_pack_size"], &[], &["beacon", "pack size"], &[]),
+        (&["incursiontokenchance", "incursion_token_chance"], &[], &["temple", "chance"], &[]),
     ];
 
     let stat_ids: Vec<String> = m.stats.iter().map(|s| s.id.to_ascii_lowercase()).collect();
@@ -182,6 +250,9 @@ fn is_metadata_line(line: &str) -> bool {
         "requires level",
         "area level:",
         "waystone tier:",
+        "uses remaining:",
+        "can be used in",
+        "right click",
         "cannot use this item",
         "place into",
     ];
@@ -715,10 +786,15 @@ pub fn advise_exact_next_action(
     let mut ranked: Vec<NextActionAdvice> = Vec::new();
     let mut exact_names: HashSet<String> = HashSet::new();
 
-    // Only run Rare concrete lookahead when the item is Rare and within valid 3P/3S bounds.
+    // Only run Rare concrete lookahead when the item is Rare and within valid prefix/suffix bounds
+    // (2P/2S for Precursor Tablets & Jewels, 3P/3S for standard equipment).
+    let max_p = pool.max_prefixes;
+    let max_s = pool.max_suffixes;
     let filled_p = item.mods.iter().filter(|m| m.side == AffixSide::Prefix).count();
     let filled_s = item.mods.iter().filter(|m| m.side == AffixSide::Suffix).count();
-    let valid_rare_bounds = item.rarity == ItemRarity::Rare && filled_p <= 3 && filled_s <= 3;
+    let valid_rare_bounds = item.rarity == ItemRarity::Rare
+        && filled_p <= (max_p as usize)
+        && filled_s <= (max_s as usize);
 
     if valid_rare_bounds {
         let existing_groups = concrete_groups(item);
@@ -727,8 +803,8 @@ pub fn advise_exact_next_action(
             .iter()
             .flat_map(|m| m.tags.iter().cloned())
             .collect();
-        let open_p = 3u8.saturating_sub(filled_p as u8);
-        let open_s = 3u8.saturating_sub(filled_s as u8);
+        let open_p = max_p.saturating_sub(filled_p as u8);
+        let open_s = max_s.saturating_sub(filled_s as u8);
         let has_omens = engine.spec.has_method(CraftingMethod::SinistralDextralOmens);
 
         // 1. Exact Exalt options (Normal / Greater / Perfect, +/- Sinistral/Dextral, +/- Homogenising)
@@ -902,14 +978,14 @@ pub fn advise_exact_next_action(
                         let mut stripped = item.clone();
                         stripped.mods.remove(idx);
                         let s_groups = concrete_groups(&stripped);
-                        let sp = 3u8.saturating_sub(
+                        let sp = max_p.saturating_sub(
                             stripped
                                 .mods
                                 .iter()
                                 .filter(|m| m.side == AffixSide::Prefix)
                                 .count() as u8,
                         );
-                        let ss = 3u8.saturating_sub(
+                        let ss = max_s.saturating_sub(
                             stripped
                                 .mods
                                 .iter()

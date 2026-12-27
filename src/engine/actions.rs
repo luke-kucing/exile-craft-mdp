@@ -826,7 +826,7 @@ impl ActionEngine {
     /// returning human-readable warnings for any silently-unpriced items.
     pub fn price_warnings(&self, pool: &ModPool) -> Vec<String> {
         let mut warnings = Vec::new();
-        if self.spec.has_method(CraftingMethod::Essence) {
+        if !pool.is_tablet && self.spec.has_method(CraftingMethod::Essence) {
             for ess in &self.essences {
                 if self.prices.get_or(&ess.price_key, 0.0) <= 0.0 {
                     warnings.push(format!(
@@ -1016,7 +1016,7 @@ impl ActionEngine {
 
         // 3. Essences on Normal item: ONLY PoE1 Reroll Essences work on Normal items!
         // (In PoE2, Lesser/Normal/Greater Essences require Magic items, and Perfect Essences require Rare items.)
-        if self.spec.has_method(CraftingMethod::Essence) {
+        if !pool.is_tablet && self.spec.has_method(CraftingMethod::Essence) {
             for ess in &self.essences {
                 if ess.behavior != EssenceBehavior::Poe1Reroll {
                     continue;
@@ -1144,11 +1144,13 @@ impl ActionEngine {
                 continue;
             }
 
-            // Standard Regal -> Rare (full 3P/3S capacity for the added mod!)
+            // Standard Regal -> Rare (respects Rare prefix/suffix cap: 2P/2S for Tablets/Jewels, 3P/3S for gear!)
+            let rare_open_p = state.open_p_for_rare_cap(pool.max_prefixes);
+            let rare_open_s = state.open_s_for_rare_cap(pool.max_suffixes);
             let dist = pool.roll_distribution_with_slots(
                 &state,
-                state.open_p,
-                state.open_s,
+                rare_open_p,
+                rare_open_s,
                 None,
                 floor,
                 None,
@@ -1176,8 +1178,8 @@ impl ActionEngine {
             if homog_coro && homog_coro_cost > 0.0 && active_tags != 0 {
                 let hdist = pool.roll_distribution_with_slots(
                     &state,
-                    state.open_p,
-                    state.open_s,
+                    rare_open_p,
+                    rare_open_s,
                     None,
                     floor,
                     Some(active_tags),
@@ -1205,7 +1207,7 @@ impl ActionEngine {
 
         // 3. PoE2 Lesser/Normal/Greater Essence on Magic -> Rare (NO removal; Perfect Essences cannot be used on Magic!)
         // PoE2 0.5+/1.0 rule: Essences apply a Crafted Modifier, and items can hold at most ONE Crafted Modifier!
-        if self.spec.has_method(CraftingMethod::Essence) && !state.has_crafted() {
+        if !pool.is_tablet && self.spec.has_method(CraftingMethod::Essence) && !state.has_crafted() {
             for ess in &self.essences {
                 if ess.behavior != EssenceBehavior::Poe2MagicUpgrade {
                     continue;
@@ -1275,9 +1277,11 @@ impl ActionEngine {
         actions
     }
 
-    /// Actions legal on a `Rare` (yellow, up to 3P + 3S) item.
+    /// Actions legal on a `Rare` (yellow, up to `max_prefixes` + `max_suffixes`) item.
     fn rare_actions(&self, pool: &ModPool, state: CraftState) -> Vec<CraftAction> {
         let mut actions = Vec::new();
+        let open_p_cap = state.open_p_for_rare_cap(pool.max_prefixes);
+        let open_s_cap = state.open_s_for_rare_cap(pool.max_suffixes);
         let has_omens = self.game == GameMode::Poe2
             && self.spec.has_method(CraftingMethod::SinistralDextralOmens);
 
@@ -1315,7 +1319,7 @@ impl ActionEngine {
 
             let mut side_variants: Vec<(Option<AffixSide>, String, f64)> =
                 vec![(None, String::new(), 0.0)];
-            if has_omens && state.open_p > 0 && state.open_s > 0 {
+            if has_omens && open_p_cap > 0 && open_s_cap > 0 {
                 let sp = self.prices.get_or("omen_sinistral_exaltation", 0.0);
                 let ds = self.prices.get_or("omen_dextral_exaltation", 0.0);
                 if sp > 0.0 {
@@ -1561,7 +1565,8 @@ impl ActionEngine {
         //   - Skip if a Bloodforged-only required target is still missing (fracturing locks out Bloodvials!).
         let missing_bloodforged_req = (state.target_mask & pool.bloodforged_only_required_mask)
             != pool.bloodforged_only_required_mask;
-        if self.spec.has_method(CraftingMethod::FracturingOrb)
+        if !pool.is_tablet
+            && self.spec.has_method(CraftingMethod::FracturingOrb)
             && !state.has_any_fractured()
             && !missing_bloodforged_req
         {
@@ -1594,7 +1599,7 @@ impl ActionEngine {
         //   3. Leaving a Bloodmark/Forgemark unrevealed while crafting or fracturing other slots.
         //   4. Reforging at Varric's Bench -> simultaneously turns ALL unrevealed marks into permanently
         //      Fractured mods (immune to Annul / Chaos / Perfect Essence / Whittling!).
-        if self.game == GameMode::Poe2 {
+        if self.game == GameMode::Poe2 && !pool.is_tablet {
             // A. Apply Forgemarks (Prefixes OR Suffixes; requires unfractured Rare!)
             if !state.has_any_fractured() {
                 let fmark_tiers: &[(CraftingMethod, u8, &str, &str)] = &[
@@ -2006,6 +2011,7 @@ impl ActionEngine {
         let has_preserved_desec = self.spec.has_method(CraftingMethod::Desecration);
         let has_ancient_desec = self.spec.has_method(CraftingMethod::AncientDesecration);
         if self.game == GameMode::Poe2
+            && !pool.is_tablet
             && (has_preserved_desec || has_ancient_desec)
             && !state.has_desecrated()
         {
@@ -2038,16 +2044,16 @@ impl ActionEngine {
                 for (side, open_side, other_open, necro_cost, side_label, necro_label) in [
                     (
                         AffixSide::Prefix,
-                        state.open_p,
-                        state.open_s,
+                        open_p_cap,
+                        open_s_cap,
                         sin_necro,
                         "Prefix",
                         "Sinistral Necromancy",
                     ),
                     (
                         AffixSide::Suffix,
-                        state.open_s,
-                        state.open_p,
+                        open_s_cap,
+                        open_p_cap,
                         dex_necro,
                         "Suffix",
                         "Dextral Necromancy",
@@ -2097,7 +2103,7 @@ impl ActionEngine {
 
                 // PoE2 6-mod Rare Desecration: removes 1 random non-fractured modifier and adds a
                 // Desecrated modifier on that SAME side (steerable with Sinistral/Dextral Necromancy)!
-                if state.open_p == 0 && state.open_s == 0 {
+                if open_p_cap == 0 && open_s_cap == 0 {
                     let mut six_mod_variants: Vec<(Option<AffixSide>, String, f64)> = vec![(
                         None,
                         format!("{desec_prefix} 6-mod Swap (Well of Souls)"),
@@ -2218,7 +2224,7 @@ impl ActionEngine {
         //   then add the guaranteed Essence modifier! Steerable via Omen of Sinistral/Dextral Crystallisation.
         // - PoE2 Lesser/Normal/Greater Essences: CANNOT be used on Rare items (Magic -> Rare only!).
         // - PoE1 Essences: wipe unlocked mods and roll guaranteed mod + 3 random mods.
-        if self.spec.has_method(CraftingMethod::Essence) {
+        if !pool.is_tablet && self.spec.has_method(CraftingMethod::Essence) {
             let has_cryst = self.game == GameMode::Poe2
                 && self.spec.has_method(CraftingMethod::CrystallisationOmens);
             let sin_cryst = self.prices.get_or("omen_sinistral_crystallisation", 0.0);
@@ -2251,8 +2257,8 @@ impl ActionEngine {
                             continue;
                         }
                         let side_open = match ess.side {
-                            AffixSide::Prefix => state.open_p > 0,
-                            AffixSide::Suffix => state.open_s > 0,
+                            AffixSide::Prefix => open_p_cap > 0,
+                            AffixSide::Suffix => open_s_cap > 0,
                         };
                         let outcome = match ess.target_index {
                             Some(i) => RollOutcome::Target(i),

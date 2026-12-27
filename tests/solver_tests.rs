@@ -2364,3 +2364,124 @@ Adds 28 to 54 Physical Damage
         parsed.mods
     );
 }
+
+/// 32. Regression guard: PoE2 Precursor Tablets enforce strict 2-Prefix / 2-Suffix Rare cap,
+///     block equipment-only methods (Desecration/Essence/Fracture/Forgemarks), parse real
+///     in-game Ctrl+C Tablet text cleanly, and solve all 4 curated Tablet presets to exact optimality.
+#[test]
+fn test_precursor_tablet_2p2s_cap_legality_and_clipboard() {
+    use exile_craft_mdp::engine::actions::TransitionKind;
+    use exile_craft_mdp::engine::clipboard::parse_clipboard_item;
+
+    let live_dir = std::path::Path::new("data/live/repoe");
+    if !live_dir.join("mods.json").exists() {
+        return;
+    }
+    let ds = RepoeDataset::load(live_dir, None).unwrap();
+    let prices = sample_prices();
+
+    // 1. Load Breach Tablet preset and verify 2P/2S cap + Tablet flag.
+    let mut spec = CraftSpec::load(std::path::Path::new(
+        "examples/poe2_breach_tablet_farm.toml",
+    ))
+    .unwrap();
+    // Deliberately enable equipment-only methods to confirm the engine blocks them on Tablets!
+    spec.enabled_methods.extend([
+        CraftingMethod::Desecration,
+        CraftingMethod::FracturingOrb,
+        CraftingMethod::Essence,
+        CraftingMethod::PerfectForgemark,
+        CraftingMethod::BloodvialReforge,
+    ]);
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    assert!(pool.is_tablet);
+    assert_eq!((pool.max_prefixes, pool.max_suffixes), (2, 2));
+
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices.clone(), CraftState::empty_normal(), 0.04);
+
+    // 2. Alchemy on Normal Breach Tablet must produce ONLY 2P/2S states (never 3P or 3S!).
+    let norm_acts = engine.actions_from(&pool, CraftState::empty_normal());
+    let alch = norm_acts
+        .iter()
+        .find(|a| a.name == "Orb of Alchemy")
+        .expect("Orb of Alchemy must be legal on Normal Tablet");
+    if let TransitionKind::Standard(edges) = &alch.kind {
+        for &(ns, _) in edges {
+            assert_eq!(
+                (ns.filled_p(), ns.filled_s()),
+                (2, 2),
+                "Alchemy on a 2P/2S Precursor Tablet must land strictly at 2P/2S, got {}P/{}S",
+                ns.filled_p(),
+                ns.filled_s()
+            );
+        }
+    } else {
+        panic!("expected standard transitions");
+    }
+
+    // 3. Full 2P/2S Rare Tablet must offer ZERO Exalts and ZERO equipment-only actions.
+    let mut full_tab = CraftState::empty_rare();
+    full_tab.open_p = 1; // filled_p = 2
+    full_tab.open_s = 1; // filled_s = 2
+    let rare_acts = engine.actions_from(&pool, full_tab);
+    assert!(
+        !rare_acts.iter().any(|a| a.name.contains("Exalt")),
+        "Full 2P/2S Tablet must not offer Exalted Orb: {:?}",
+        rare_acts.iter().map(|a| &a.name).collect::<Vec<_>>()
+    );
+    for forbidden in ["Desecrate", "Fracturing", "Forgemark", "Bloodvial", "Essence"] {
+        assert!(
+            !rare_acts.iter().any(|a| a.name.contains(forbidden)),
+            "Tablet must not offer equipment-only method '{forbidden}'"
+        );
+    }
+
+    // 4. Real Ctrl+C clipboard parsing across Breach, Delirium, Ritual, and Abyss Tablets (0 unrecognized lines).
+    let cases = [
+        (
+            "examples/poe2_breach_tablet_farm.toml",
+            "Item Class: TowerAugmentation\nRarity: Rare\nWraeclast Decree\nBreach Tablet\n--------\nUses Remaining: 10\nItem Level: 82\n--------\nAdds a Breach to a Map (implicit)\n--------\n10% increased Rarity of Items found in your Maps\n6% increased Pack Size\n12% increased Breach Monster Density",
+            3usize,
+        ),
+        (
+            "examples/poe2_delirium_tablet_splinters.toml",
+            "Item Class: TowerAugmentation\nRarity: Rare\nShattered Decree\nDelirium Tablet\n--------\nUses Remaining: 10\nItem Level: 82\n--------\nAdds a Mirror of Delirium to a Map (implicit)\n--------\n6% increased Pack Size\n24% increased Simulacrum Splinter stack size",
+            2usize,
+        ),
+        (
+            "examples/poe2_ritual_tablet_rerolls.toml",
+            "Item Class: TowerAugmentation\nRarity: Rare\nCrimson Decree\nRitual Tablet\n--------\nUses Remaining: 10\nItem Level: 82\n--------\nAdds Ritual Altars to a Map (implicit)\n--------\n10% increased Rarity of Items found in your Maps\nReroll Favours at Ritual Altars 2 additional times",
+            2usize,
+        ),
+        (
+            "examples/poe2_abyss_tablet_juicer.toml",
+            "Item Class: TowerAugmentation\nRarity: Rare\nChasm Decree\nAbyss Tablet\n--------\nUses Remaining: 10\nItem Level: 82\n--------\nAdds an Abyss to a Map (implicit)\n--------\n6% increased Pack Size\nArea contains 1 additional Abyss",
+            2usize,
+        ),
+    ];
+
+    for (spec_path, clip, expected_mods) in cases {
+        let s = CraftSpec::load(std::path::Path::new(spec_path)).unwrap();
+        let p = ModPool::build(&ds, &s).unwrap();
+        let item = parse_clipboard_item(clip, &p).unwrap();
+        assert!(
+            item.unrecognized_lines.is_empty(),
+            "{spec_path}: unexpected unrecognized lines {:?}",
+            item.unrecognized_lines
+        );
+        assert_eq!(item.mods.len(), expected_mods, "{spec_path}: {:?}", item.mods);
+
+        let eng = ActionEngine::new(&ds, &p, &s, prices.clone(), CraftState::empty_normal(), 0.05);
+        let graph = MdpGraph::build(&p, &eng, CraftState::empty_normal());
+        // Every reachable state must respect 2P/2S cap!
+        assert!(
+            graph.states.iter().all(|st| st.filled_p() <= 2 && st.filled_s() <= 2),
+            "{spec_path}: found state exceeding 2P/2S Rare Tablet cap"
+        );
+        let sol = solve_policy_iteration(&graph).unwrap();
+        assert!(
+            sol.bellman_residual < 1e-6 && sol.start_cost(&graph).is_finite(),
+            "{spec_path}: solver failed to converge cleanly"
+        );
+    }
+}

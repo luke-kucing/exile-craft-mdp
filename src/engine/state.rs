@@ -219,24 +219,48 @@ impl CraftState {
         self.total_mods().saturating_sub(non_frac)
     }
 
-    /// Available prefix slots respecting current item rarity (Magic allows at most 1P, Rare allows 3P).
+    /// Available prefix slots on a Rare item respecting base affix cap (`max_p`: 2 for Tablets/Jewels, 3 for gear).
     #[inline]
-    pub fn open_p_for_rarity(&self) -> u8 {
+    pub fn open_p_for_rare_cap(&self, max_p: u8) -> u8 {
+        max_p.saturating_sub(self.filled_p())
+    }
+
+    /// Available suffix slots on a Rare item respecting base affix cap (`max_s`: 2 for Tablets/Jewels, 3 for gear).
+    #[inline]
+    pub fn open_s_for_rare_cap(&self, max_s: u8) -> u8 {
+        max_s.saturating_sub(self.filled_s())
+    }
+
+    /// Available prefix slots respecting both current item rarity and Rare base cap (`max_p`).
+    #[inline]
+    pub fn open_p_for_cap(&self, max_p: u8) -> u8 {
         match self.rarity {
             ItemRarity::Normal => 1,
             ItemRarity::Magic => 1u8.saturating_sub(self.filled_p()),
-            ItemRarity::Rare => self.open_p,
+            ItemRarity::Rare => self.open_p_for_rare_cap(max_p),
         }
+    }
+
+    /// Available suffix slots respecting both current item rarity and Rare base cap (`max_s`).
+    #[inline]
+    pub fn open_s_for_cap(&self, max_s: u8) -> u8 {
+        match self.rarity {
+            ItemRarity::Normal => 1,
+            ItemRarity::Magic => 1u8.saturating_sub(self.filled_s()),
+            ItemRarity::Rare => self.open_s_for_rare_cap(max_s),
+        }
+    }
+
+    /// Available prefix slots respecting current item rarity (Magic allows at most 1P, Rare allows 3P).
+    #[inline]
+    pub fn open_p_for_rarity(&self) -> u8 {
+        self.open_p_for_cap(3)
     }
 
     /// Available suffix slots respecting current item rarity (Magic allows at most 1S, Rare allows 3S).
     #[inline]
     pub fn open_s_for_rarity(&self) -> u8 {
-        match self.rarity {
-            ItemRarity::Normal => 1,
-            ItemRarity::Magic => 1u8.saturating_sub(self.filled_s()),
-            ItemRarity::Rare => self.open_s,
-        }
+        self.open_s_for_cap(3)
     }
 
     /// Number of filled prefix slots (`0..=3`).
@@ -448,6 +472,17 @@ impl CraftState {
             extra_str
         )
     }
+
+    pub fn describe_with_cap(&self, targets: &[ResolvedTarget], max_p: u8, max_s: u8) -> String {
+        let base = self.describe(targets);
+        if max_p == 3 && max_s == 3 {
+            return base;
+        }
+        base.replace(
+            &format!("P:{}/3 S:{}/3", self.filled_p(), self.filled_s()),
+            &format!("P:{}/{} S:{}/{}", self.filled_p(), max_p, self.filled_s(), max_s),
+        )
+    }
 }
 
 /// A resolved goal clause mapped onto concrete RePoE mod IDs and tags.
@@ -485,13 +520,19 @@ pub struct GoalEvaluator {
     pub suffix_target_mask: u8,
     pub min_open_prefixes: u8,
     pub min_open_suffixes: u8,
+    /// Maximum prefixes allowed on a Rare base (`2` for Precursor Tablets & Jewels, `3` for gear).
+    pub max_prefixes: u8,
+    /// Maximum suffixes allowed on a Rare base (`2` for Precursor Tablets & Jewels, `3` for gear).
+    pub max_suffixes: u8,
     /// Lowest `required_level` across all satisfying target mods (reference threshold for Whittling).
     pub whittle_threshold_ilvl: u32,
 }
 
 impl GoalEvaluator {
     pub fn is_goal(&self, s: &CraftState) -> bool {
-        if s.open_p < self.min_open_prefixes || s.open_s < self.min_open_suffixes {
+        if s.open_p_for_cap(self.max_prefixes) < self.min_open_prefixes
+            || s.open_s_for_cap(self.max_suffixes) < self.min_open_suffixes
+        {
             return false;
         }
         if (s.target_mask & self.required_mask) != self.required_mask {

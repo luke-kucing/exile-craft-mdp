@@ -54,6 +54,17 @@ const POE2_METHODS: { id: string; label: string; group: string }[] = [
   { id: "restart_from_base", label: "Restart from Base", group: "Control" },
 ];
 
+const TABLET_LEGAL_METHODS = new Set([
+  "transmute_augment",
+  "regal",
+  "alchemy",
+  "normal_exalt",
+  "normal_chaos",
+  "annul",
+  "sinistral_dextral_omens",
+  "restart_from_base",
+]);
+
 interface Props {
   presets: PresetSummary[];
   bases: BaseItemCatalogEntry[];
@@ -76,6 +87,8 @@ export function VisualPlannerTab({
   const [repoeDir, setRepoeDir] = useState<string | undefined>(undefined);
   const [craftTitle, setCraftTitle] = useState("Custom PoE2 Craft");
   const [baseMods, setBaseMods] = useState<BaseModsResponse | null>(null);
+  const [baseCategory, setBaseCategory] = useState<"all" | "tablets" | "jewels" | "gear">("all");
+  const [baseSearch, setBaseSearch] = useState("");
   const [modSearch, setModSearch] = useState("");
   const [modFilter, setModFilter] = useState<"all" | "prefix" | "suffix" | "desecrated" | "bloodforged">("all");
   const [budget, setBudget] = useState<string>("20");
@@ -124,6 +137,36 @@ export function VisualPlannerTab({
     };
   }, [spec?.base_item, spec?.ilvl, repoeDir]);
 
+  const filteredBases = useMemo(() => {
+    const q = baseSearch.trim().toLowerCase();
+    return bases.filter((b) => {
+      const isTablet = b.item_class === "TowerAugmentation" || b.tags.includes("tower_augment");
+      const isJewel = b.item_class === "Jewel" || b.item_class === "AbyssJewel" || b.tags.includes("jewel");
+      if (baseCategory === "tablets" && !isTablet) return false;
+      if (baseCategory === "jewels" && !isJewel) return false;
+      if (baseCategory === "gear" && (isTablet || isJewel)) return false;
+      if (q && !b.name.toLowerCase().includes(q) && !b.item_class.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [bases, baseCategory, baseSearch]);
+
+  const isTabletBase = useMemo(() => {
+    if (!spec) return false;
+    const found = bases.find((b) => b.name === spec.base_item);
+    return (
+      spec.base_item.toLowerCase().includes("tablet") ||
+      found?.item_class === "TowerAugmentation" ||
+      !!found?.tags.includes("tower_augment")
+    );
+  }, [spec?.base_item, bases]);
+
+  const visibleMethods = useMemo(
+    () => (isTabletBase ? POE2_METHODS.filter((m) => TABLET_LEGAL_METHODS.has(m.id)) : POE2_METHODS),
+    [isTabletBase]
+  );
+
   const filteredGroups = useMemo(() => {
     if (!baseMods) return [];
     const q = modSearch.trim().toLowerCase();
@@ -161,13 +204,26 @@ export function VisualPlannerTab({
 
   const handleBaseChange = (baseName: string) => {
     const found = bases.find((b) => b.name === baseName);
+    const nextIsTablet =
+      baseName.toLowerCase().includes("tablet") ||
+      found?.item_class === "TowerAugmentation" ||
+      !!found?.tags.includes("tower_augment");
     setSelectedPresetId("");
     setRepoeDir(found?.repoe_dir);
     setSpec({
       ...spec,
       base_item: baseName,
+      enabled_methods: nextIsTablet ? Array.from(TABLET_LEGAL_METHODS) : spec.enabled_methods,
+      essences: nextIsTablet ? [] : spec.essences,
       goal: { ...spec.goal, all_of: [] },
-      buy_in_bases: [{ name: `Clean ${baseName}`, cost: 0.1, initial_mods: [] }],
+      buy_in_bases: [
+        {
+          name: `Clean Normal ${baseName}`,
+          cost: nextIsTablet ? 0.05 : 0.1,
+          rarity: "normal",
+          initial_mods: [],
+        },
+      ],
     });
     setCraftTitle(`Custom ${baseName}`);
     setSolution(null);
@@ -305,15 +361,50 @@ export function VisualPlannerTab({
               ))}
             </select>
 
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginTop: 2 }}>
+              <div style={{ display: "flex", gap: 4 }}>
+                {(["all", "tablets", "gear", "jewels"] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    className={`chip ${baseCategory === cat ? "on" : ""}`}
+                    style={{ padding: "2px 7px", fontSize: 10.5, textTransform: "capitalize" }}
+                    onClick={() => {
+                      setBaseCategory(cat);
+                      if (cat === "tablets") {
+                        const firstTab = bases.find(
+                          (b) => b.item_class === "TowerAugmentation" || b.tags.includes("tower_augment")
+                        );
+                        if (firstTab && !isTabletBase) handleBaseChange(firstTab.name);
+                      }
+                    }}
+                  >
+                    {cat === "tablets" ? "Tablets (2P/2S)" : cat}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                placeholder="Filter bases..."
+                value={baseSearch}
+                onChange={(e) => setBaseSearch(e.target.value)}
+                style={{ width: 135, padding: "3px 7px", fontSize: 11.5 }}
+              />
+            </div>
+
             <div style={{ display: "grid", gridTemplateColumns: "1fr 86px 90px", gap: 8 }}>
               <div>
-                <label style={{ fontSize: 11, color: "var(--muted)" }}>Base Item</label>
+                <label style={{ fontSize: 11, color: "var(--muted)" }}>
+                  Base Item ({filteredBases.length})
+                </label>
                 <select
                   style={{ width: "100%", marginTop: 2 }}
                   value={spec.base_item}
                   onChange={(e) => handleBaseChange(e.target.value)}
                 >
-                  {bases.map((b) => (
+                  {!filteredBases.slice(0, 400).some((b) => b.name === spec.base_item) && (
+                    <option value={spec.base_item}>{spec.base_item}</option>
+                  )}
+                  {filteredBases.slice(0, 400).map((b) => (
                     <option key={b.name} value={b.name}>
                       {b.name} ({b.item_class})
                     </option>
@@ -466,13 +557,16 @@ export function VisualPlannerTab({
         {/* Methods & Buy-in Bases */}
         <div className="card">
           <div className="card-header">
-            <h3 className="card-title">Enabled Crafting Methods</h3>
+            <h3 className="card-title">
+              Enabled Crafting Methods{" "}
+              {isTabletBase && <span className="badge badge-crafted" style={{ marginLeft: 4 }}>2P / 2S Tablet</span>}
+            </h3>
             <span style={{ fontSize: 11, color: "var(--muted)" }}>
               {spec.enabled_methods.length} active
             </span>
           </div>
           <div className="chip-grid">
-            {POE2_METHODS.map((m) => (
+            {visibleMethods.map((m) => (
               <button
                 key={m.id}
                 className={`chip ${spec.enabled_methods.includes(m.id) ? "on" : ""}`}
@@ -483,7 +577,7 @@ export function VisualPlannerTab({
             ))}
           </div>
 
-          {baseMods && baseMods.essences.length > 0 && (
+          {!isTabletBase && baseMods && baseMods.essences.length > 0 && (
             <div style={{ marginTop: 12 }}>
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
                 Essences ({spec.essences.length} selected)

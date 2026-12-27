@@ -1,0 +1,58 @@
+# PoE2 1.0.0 Precursor Tablet Crafting: Jackpot Ritual Omen + Extra Reroll Tablet (2P / 2S Rare Cap)
+game = "poe2"
+base_item = "Ritual Tablet"
+ilvl = 82
+
+enabled_methods = [
+  "transmute_augment",
+  "regal",
+  "alchemy",
+  "normal_exalt",
+  "normal_chaos",
+  "annul",
+  "sinistral_dextral_omens",
+  "restart_from_base",
+]
+
+[[buy_in_bases]]
+name = "Clean Normal Ritual Tablet"
+cost = 0.06
+rarity = "normal"
+initial_mods = []
+
+[[buy_in_bases]]
+name = "Magic Extra Reroll Ritual Tablet"
+cost = 0.60
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "RitualAdditionalReroll"
+side = "suffix"
+tier_max = 1
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "MapDroppedItemRarityIncrease"
+side = "prefix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "RitualAdditionalReroll"
+side = "suffix"
+tier_max = 1
+
+[[goal.all_of]]
+group = "RitualOmenChance"
+side = "suffix"
+tier_max = 1
+
+[risk]
+budget = 6.0
+budget_buckets = 100
+risk_aversion_lambda = 0.08
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 0
+max_states = 8000
