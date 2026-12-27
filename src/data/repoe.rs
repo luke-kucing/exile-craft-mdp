@@ -387,7 +387,37 @@ impl RepoeDataset {
                 .with_context(|| format!("failed to parse weight overlay {}", path.display()))?;
             Some(overlay)
         } else {
-            None
+            // Auto-load real PoE2 1.0.0 community weights (`data/overlays/poe2_1_0_weights.json`)
+            // when loading an upstream PoE2 RePoE dataset whose `domain == "item"` weights are
+            // uniform placeholders (`weight <= 1`).
+            let has_placeholder_weights = raw_mods.len() > 500
+                && !raw_mods
+                    .values()
+                    .filter(|m| m.domain == "item")
+                    .flat_map(|m| m.spawn_weights.iter())
+                    .any(|sw| sw.weight > 1);
+            if has_placeholder_weights {
+                let overlay_roots = [
+                    repoe_dir.to_path_buf(),
+                    repoe_dir.join("../overlays"),
+                    repoe_dir.join("../../data/overlays"),
+                    std::path::PathBuf::from("data/overlays"),
+                ];
+                let mut found = None;
+                for root in &overlay_roots {
+                    let wp = root.join("poe2_1_0_weights.json");
+                    if wp.exists()
+                        && let Ok(txt) = fs::read_to_string(&wp)
+                        && let Ok(ov) = serde_json::from_str::<WeightOverlay>(&txt)
+                    {
+                        found = Some(ov);
+                        break;
+                    }
+                }
+                found
+            } else {
+                None
+            }
         };
 
         Ok(Self {
@@ -413,10 +443,21 @@ impl RepoeDataset {
     /// Resolve the exact PoE spawn weight of a mod on a given base item.
     ///
     /// Follows exact PoE / RePoE semantics:
-    /// 1. If a community weight overlay is loaded and specifies a weight for `(tag, mod_id)` or `mod_id`, use it.
-    /// 2. Otherwise walk `spawn_weights` in order and return the weight of the **first** tag present in `base.tag_set`.
-    ///    If the first matching tag has weight `0`, the mod is explicitly blocked (`0`).
+    /// 1. Walk `spawn_weights` in order and find the weight of the **first** tag present in `base.tag_set`.
+    ///    If `0` (or no tag matches), the mod CANNOT spawn on this base (`0`).
+    /// 2. If spawnable (`base_sw > 0`) and a community weight overlay is loaded, override with
+    ///    `overlay.by_tag[tag][mod_id]` (first matching tag) or `overlay.global_weights[mod_id]`.
     pub fn resolve_spawn_weight(&self, mod_id: &str, raw: &RawMod, base: &BaseItem) -> u32 {
+        let mut base_sw = 0u32;
+        for sw in &raw.spawn_weights {
+            if base.tag_set.contains(&sw.tag) {
+                base_sw = sw.weight;
+                break;
+            }
+        }
+        if base_sw == 0 {
+            return 0;
+        }
         if let Some(overlay) = &self.weight_overlay {
             for tag in &base.tags {
                 if let Some(tag_map) = overlay.by_tag.get(tag)
@@ -429,13 +470,7 @@ impl RepoeDataset {
                 return w;
             }
         }
-
-        for sw in &raw.spawn_weights {
-            if base.tag_set.contains(&sw.tag) {
-                return sw.weight;
-            }
-        }
-        0
+        base_sw
     }
 
     /// Materialize all eligible prefix/suffix mods for a specific base item and item level,
@@ -455,7 +490,9 @@ impl RepoeDataset {
                 || raw.domain == "veiled"
                 || raw.domain == "unveiled";
 
-            let is_bloodforged = raw.is_bloodforged || raw.domain == "bloodforged";
+            let is_bloodforged = raw.is_bloodforged
+                || raw.domain == "bloodforged"
+                || raw.domain == "conquerors";
 
             if is_desecrated && !include_desecrated {
                 continue;

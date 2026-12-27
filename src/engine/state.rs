@@ -131,6 +131,9 @@ pub struct CraftState {
     pub mark_tier: u8,
     /// Whether an unrevealed PoE2 1.0.0 Bloodmark (max 1, suffix-only) occupies a suffix slot.
     pub has_bloodmark: bool,
+    /// `Mark of the Abyssal Lord` placeholder from `Essence of the Abyss` (`0`=none, `1`=Prefix, `2`=Suffix).
+    /// Counted within junk slots; deterministically replaced by the next Desecration bone!
+    pub abyss_mark: u8,
     /// Count of junk prefixes with `required_level < min_target_req_ilvl` (for PoE2 Whittling).
     pub junk_p_low: u8,
     /// Count of junk suffixes with `required_level < min_target_req_ilvl` (for PoE2 Whittling).
@@ -160,6 +163,7 @@ impl CraftState {
             forgemark_s: 0,
             mark_tier: 0,
             has_bloodmark: false,
+            abyss_mark: 0,
             junk_p_low: 0,
             junk_s_low: 0,
             junk_tags: 0,
@@ -181,6 +185,7 @@ impl CraftState {
             forgemark_s: 0,
             mark_tier: 0,
             has_bloodmark: false,
+            abyss_mark: 0,
             junk_p_low: 0,
             junk_s_low: 0,
             junk_tags: 0,
@@ -209,13 +214,14 @@ impl CraftState {
     }
 
     /// Number of modifiers eligible to be fractured by a Fracturing Orb in PoE2 1.0.0
-    /// (Desecrated mods and unrevealed Forgemarks/Bloodmarks cannot be fractured).
+    /// (Desecrated mods, unrevealed Forgemarks/Bloodmarks, and Mark of the Abyssal Lord cannot be fractured).
     #[inline]
     pub fn fracturable_mods(&self) -> u8 {
         let non_frac = u8::from(self.has_desecrated())
             + self.forgemark_p
             + self.forgemark_s
-            + u8::from(self.has_bloodmark);
+            + u8::from(self.has_bloodmark)
+            + u8::from(self.abyss_mark != 0);
         self.total_mods().saturating_sub(non_frac)
     }
 
@@ -332,9 +338,15 @@ impl CraftState {
         self.fractured.blocked_target_mask &= self.blocked_target_mask;
         if jp == 0 {
             self.blocked_target_mask &= !prefix_target_mask;
+            if self.abyss_mark == 1 {
+                self.abyss_mark = 0;
+            }
         }
         if js == 0 {
             self.blocked_target_mask &= !suffix_target_mask;
+            if self.abyss_mark == 2 {
+                self.abyss_mark = 0;
+            }
         }
         // Keep Desecrated/Crafted BlockedTarget consistent with blocked_target_mask.
         if let DesecratedSlot::BlockedTarget { idx, .. } = self.desecrated
@@ -423,6 +435,11 @@ impl CraftState {
         }
         if self.has_bloodmark {
             extras.push("Bloodmark:S1".to_string());
+        }
+        if self.abyss_mark == 1 {
+            extras.push("AbyssMark:P".to_string());
+        } else if self.abyss_mark == 2 {
+            extras.push("AbyssMark:S".to_string());
         }
         if self.junk_p_low > 0 || self.junk_s_low > 0 {
             extras.push(format!("lowP:{} lowS:{}", self.junk_p_low, self.junk_s_low));

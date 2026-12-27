@@ -997,7 +997,7 @@ impl ActionEngine {
             }
         }
 
-        // 2. Orb of Alchemy -> Rare (+4 random mods)
+        // 2. Orb of Alchemy -> Rare (+4 random mods; +/- Sinistral/Dextral Alchemy for 3P/1S or 1P/3S!)
         if self.spec.has_method(CraftingMethod::Alchemy) {
             let cost = self.prices.get_or("orb_of_alchemy", 0.0);
             if cost > 0.0 {
@@ -1010,6 +1010,34 @@ impl ActionEngine {
                         kind: TransitionKind::Standard(trans),
                         is_reset: false,
                     });
+                }
+                if self.game == GameMode::Poe2
+                    && self.spec.has_method(CraftingMethod::CoronationAlchemyOmens)
+                    && pool.max_prefixes == 3
+                    && pool.max_suffixes == 3
+                {
+                    let sin_alch = self.prices.get_or("omen_sinistral_alchemy", 0.0);
+                    let dex_alch = self.prices.get_or("omen_dextral_alchemy", 0.0);
+                    if sin_alch > 0.0
+                        && let Some(trans) = self.roll_sided_mods(pool, rare_start, 3, 1)
+                    {
+                        actions.push(CraftAction {
+                            name: "Orb of Alchemy + Sinistral Alchemy".to_string(),
+                            cost: cost + sin_alch,
+                            kind: TransitionKind::Standard(trans),
+                            is_reset: false,
+                        });
+                    }
+                    if dex_alch > 0.0
+                        && let Some(trans) = self.roll_sided_mods(pool, rare_start, 1, 3)
+                    {
+                        actions.push(CraftAction {
+                            name: "Orb of Alchemy + Dextral Alchemy".to_string(),
+                            cost: cost + dex_alch,
+                            kind: TransitionKind::Standard(trans),
+                            is_reset: false,
+                        });
+                    }
                 }
             }
         }
@@ -1174,6 +1202,57 @@ impl ActionEngine {
                 });
             }
 
+            // Regal + Omen of Sinistral / Dextral Coronation (Prefix-only / Suffix-only Regal!)
+            if self.game == GameMode::Poe2
+                && self.spec.has_method(CraftingMethod::CoronationAlchemyOmens)
+            {
+                for (side, side_open, omen_key, omen_label) in [
+                    (
+                        AffixSide::Prefix,
+                        rare_open_p,
+                        "omen_sinistral_coronation",
+                        "Sinistral Coronation",
+                    ),
+                    (
+                        AffixSide::Suffix,
+                        rare_open_s,
+                        "omen_dextral_coronation",
+                        "Dextral Coronation",
+                    ),
+                ] {
+                    let c_cost = self.prices.get_or(omen_key, 0.0);
+                    if c_cost <= 0.0 || side_open == 0 {
+                        continue;
+                    }
+                    let sdist = pool.roll_distribution_with_slots(
+                        &state,
+                        rare_open_p,
+                        rare_open_s,
+                        Some(side),
+                        floor,
+                        None,
+                        self.track_whittling,
+                        self.track_homogenising,
+                    );
+                    if !sdist.is_empty() {
+                        let raw: Vec<(CraftState, f64)> = sdist
+                            .into_iter()
+                            .map(|(o, p)| {
+                                let mut ns = self.apply_roll_outcome(pool, state, o);
+                                ns.rarity = ItemRarity::Rare;
+                                (ns, p)
+                            })
+                            .collect();
+                        actions.push(CraftAction {
+                            name: format!("{label} + {omen_label}"),
+                            cost: base_cost + c_cost,
+                            kind: TransitionKind::Standard(normalize_transitions(raw)),
+                            is_reset: false,
+                        });
+                    }
+                }
+            }
+
             // Regal + Omen of Homogenising Coronation -> Rare (tag-matched!)
             if homog_coro && homog_coro_cost > 0.0 && active_tags != 0 {
                 let hdist = pool.roll_distribution_with_slots(
@@ -1334,6 +1413,44 @@ impl ActionEngine {
                 && self.spec.has_method(CraftingMethod::HomogenisingExalt);
             let homog_cost = self.prices.get_or("omen_homogenising_exaltation", 0.0);
             let active_tags = pool.goal.total_active_tags(&state);
+
+            // PoE2 Omen of Greater Exaltation: adds 2 random modifiers in 1 Exalt slam!
+            if self.game == GameMode::Poe2
+                && self.spec.has_method(CraftingMethod::GreaterExaltationOmen)
+                && (open_p_cap + open_s_cap) >= 2
+            {
+                let ge_cost = self.prices.get_or("omen_greater_exaltation", 0.0);
+                if ge_cost > 0.0 {
+                    if let Some(trans2) =
+                        self.build_double_exalt_transitions(pool, state, floor, None)
+                    {
+                        actions.push(CraftAction {
+                            name: format!("{label} + Greater Exaltation"),
+                            cost: base_cost + ge_cost,
+                            kind: TransitionKind::Standard(trans2),
+                            is_reset: false,
+                        });
+                    }
+                    // Paired with Homogenising Exaltation: BOTH rolls use pre-slam `active_tags`!
+                    if homog_enabled
+                        && homog_cost > 0.0
+                        && active_tags != 0
+                        && let Some(trans2h) = self.build_double_exalt_transitions(
+                            pool,
+                            state,
+                            floor,
+                            Some(active_tags),
+                        )
+                    {
+                        actions.push(CraftAction {
+                            name: format!("{label} + Greater Exaltation + Homogenising"),
+                            cost: base_cost + ge_cost + homog_cost,
+                            kind: TransitionKind::Standard(trans2h),
+                            is_reset: false,
+                        });
+                    }
+                }
+            }
 
             for (side_opt, side_suffix, side_cost) in side_variants {
                 if let Some(trans) = self.build_exalt_transitions(pool, state, side_opt, floor, None)
@@ -1558,10 +1675,10 @@ impl ActionEngine {
         }
 
         // --- 4. Fracturing Orb ---
-        // PoE2 rule:
-        //   - Requires at least 4 total modifiers (`state.total_mods() >= 4`) and no existing fracture.
-        //   - Desecrated modifiers and unrevealed Forgemarks/Bloodmarks CANNOT be fractured,
-        //     but STILL count toward the 4-mod minimum (enabling the 3 regular + 1 desecrated = 1/3 fracture!).
+        // PoE2 1.0.0 client rule:
+        //   "Fracture a random modifier on a rare item with at least 4 Fracturable modifiers, locking it in place."
+        //   - Desecrated modifiers, unrevealed Forgemarks/Bloodmarks, and Mark of the Abyssal Lord
+        //     CANNOT be fractured and do NOT count toward the 4-fracturable-modifier threshold!
         //   - Skip if a Bloodforged-only required target is still missing (fracturing locks out Bloodvials!).
         let missing_bloodforged_req = (state.target_mask & pool.bloodforged_only_required_mask)
             != pool.bloodforged_only_required_mask;
@@ -1577,8 +1694,7 @@ impl ActionEngine {
                 state.total_mods()
             };
             if frac_cost > 0.0
-                && state.total_mods() >= 4
-                && fracturable >= 1
+                && fracturable >= 4
                 && let Some(trans) = self.build_fracture_transitions(pool, state)
             {
                 actions.push(CraftAction {
@@ -2040,6 +2156,60 @@ impl ActionEngine {
                 }
             }
 
+            // Special Path A: Item holds `Mark of the Abyssal Lord` from `Essence of the Abyss`!
+            // Desecration 100% deterministically removes the Mark and replaces it with an elevated
+            // Desecrated 3-choice reveal on that exact side (no Omen of Light / no 6-mod RNG needed!).
+            if state.abyss_mark != 0 {
+                let mark_side = if state.abyss_mark == 1 {
+                    AffixSide::Prefix
+                } else {
+                    AffixSide::Suffix
+                };
+                let mut cleared = state;
+                cleared.abyss_mark = 0;
+                match mark_side {
+                    AffixSide::Prefix => cleared.open_p = (cleared.open_p + 1).min(3),
+                    AffixSide::Suffix => cleared.open_s = (cleared.open_s + 1).min(3),
+                }
+                let cleared = cleared.canonicalize(
+                    pool.goal.prefix_target_mask,
+                    pool.goal.suffix_target_mask,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                let side_lbl = match mark_side {
+                    AffixSide::Prefix => "Prefix",
+                    AffixSide::Suffix => "Suffix",
+                };
+                for (desec_prefix, bone_cost, bone_floor) in &bone_tiers {
+                    let eff_floor = (*bone_floor).max(ANCIENT_BONE_ILVL_FLOOR);
+                    let draws = pool.reveal_3_distribution_abstract_with_floor(
+                        &cleared,
+                        mark_side,
+                        eff_floor,
+                        self.track_whittling,
+                        self.track_homogenising,
+                    );
+                    if !draws.is_empty() {
+                        let mapped = self.map_reveal_draws(pool, cleared, draws);
+                        let lbl = format!("{desec_prefix} Mark of the Abyssal Lord ({side_lbl})");
+                        actions.push(CraftAction {
+                            name: lbl.clone(),
+                            cost: *bone_cost,
+                            kind: TransitionKind::ChoiceReveal(mapped.clone()),
+                            is_reset: false,
+                        });
+                        if echo_enabled && echo_cost > 0.0 {
+                            actions.push(CraftAction {
+                                name: format!("{lbl} + Abyssal Echoes"),
+                                cost: *bone_cost + echo_cost,
+                                kind: TransitionKind::ChoiceRevealWithReroll(mapped),
+                                is_reset: false,
+                            });
+                        }
+                    }
+                }
+            } else {
             for (desec_prefix, bone_cost, bone_floor) in bone_tiers {
                 for (side, open_side, other_open, necro_cost, side_label, necro_label) in [
                     (
@@ -2069,35 +2239,88 @@ impl ActionEngine {
                         self.track_whittling,
                         self.track_homogenising,
                     );
-                    if draws.is_empty() {
-                        continue;
-                    }
-                    let mapped = self.map_reveal_draws(pool, state, draws);
-                    let base_c = if other_open == 0 {
-                        bone_cost
-                    } else {
-                        bone_cost + necro_cost
-                    };
-                    let base_name = if other_open == 0 {
-                        format!("{desec_prefix} {side_label} (Well of Souls)")
-                    } else {
-                        format!("{desec_prefix} {side_label} + {necro_label}")
-                    };
+                    if !draws.is_empty() {
+                        let mapped = self.map_reveal_draws(pool, state, draws);
+                        let base_c = if other_open == 0 {
+                            bone_cost
+                        } else {
+                            bone_cost + necro_cost
+                        };
+                        let base_name = if other_open == 0 {
+                            format!("{desec_prefix} {side_label} (Well of Souls)")
+                        } else {
+                            format!("{desec_prefix} {side_label} + {necro_label}")
+                        };
 
-                    actions.push(CraftAction {
-                        name: base_name.clone(),
-                        cost: base_c,
-                        kind: TransitionKind::ChoiceReveal(mapped.clone()),
-                        is_reset: false,
-                    });
-
-                    if echo_enabled && echo_cost > 0.0 {
                         actions.push(CraftAction {
-                            name: format!("{base_name} + Abyssal Echoes"),
-                            cost: base_c + echo_cost,
-                            kind: TransitionKind::ChoiceRevealWithReroll(mapped),
+                            name: base_name.clone(),
+                            cost: base_c,
+                            kind: TransitionKind::ChoiceReveal(mapped.clone()),
                             is_reset: false,
                         });
+
+                        if echo_enabled && echo_cost > 0.0 {
+                            actions.push(CraftAction {
+                                name: format!("{base_name} + Abyssal Echoes"),
+                                cost: base_c + echo_cost,
+                                kind: TransitionKind::ChoiceRevealWithReroll(mapped),
+                                is_reset: false,
+                            });
+                        }
+                    }
+
+                    // PoE2 Lich Desecration Omens (Weapon & Jewellery only):
+                    // Omen of the Liege (Amanamu), Blackblooded (Kurgal), Sovereign (Ulaman)!
+                    if self.spec.has_method(CraftingMethod::LichDesecrationOmens)
+                        && is_weapon_or_jewellery(&pool.base.tags)
+                    {
+                        for (lich_tag, omen_key, omen_lbl) in [
+                            ("amanamu", "omen_of_the_liege", "Omen of the Liege (Amanamu)"),
+                            ("kurgal", "omen_of_the_blackblooded", "Omen of the Blackblooded (Kurgal)"),
+                            ("ulaman", "omen_of_the_sovereign", "Omen of the Sovereign (Ulaman)"),
+                        ] {
+                            let l_cost = self.prices.get_or(omen_key, 0.0);
+                            if l_cost <= 0.0 {
+                                continue;
+                            }
+                            let l_draws = pool.reveal_3_distribution_filtered(
+                                &state,
+                                side,
+                                bone_floor,
+                                Some(lich_tag),
+                                self.track_whittling,
+                                self.track_homogenising,
+                            );
+                            if l_draws.is_empty() {
+                                continue;
+                            }
+                            let mapped = self.map_reveal_draws(pool, state, l_draws);
+                            let base_c = l_cost
+                                + if other_open == 0 {
+                                    bone_cost
+                                } else {
+                                    bone_cost + necro_cost
+                                };
+                            let base_name = if other_open == 0 {
+                                format!("{desec_prefix} {side_label} + {omen_lbl}")
+                            } else {
+                                format!("{desec_prefix} {side_label} + {necro_label} + {omen_lbl}")
+                            };
+                            actions.push(CraftAction {
+                                name: base_name.clone(),
+                                cost: base_c,
+                                kind: TransitionKind::ChoiceReveal(mapped.clone()),
+                                is_reset: false,
+                            });
+                            if echo_enabled && echo_cost > 0.0 {
+                                actions.push(CraftAction {
+                                    name: format!("{base_name} + Abyssal Echoes"),
+                                    cost: base_c + echo_cost,
+                                    kind: TransitionKind::ChoiceRevealWithReroll(mapped),
+                                    is_reset: false,
+                                });
+                            }
+                        }
                     }
                 }
 
@@ -2170,6 +2393,7 @@ impl ActionEngine {
                         }
                     }
                 }
+            }
             }
         }
 
@@ -2351,6 +2575,159 @@ impl ActionEngine {
             }
         }
 
+        // --- 6b. PoE2 Essence of the Abyss (Mark of the Abyssal Lord) & Essence of the Breach ---
+        if self.game == GameMode::Poe2 && !pool.is_tablet && state.total_mods() > 0 {
+            let has_cryst = self.spec.has_method(CraftingMethod::CrystallisationOmens);
+            let sin_cryst = self.prices.get_or("omen_sinistral_crystallisation", 0.0);
+            let dex_cryst = self.prices.get_or("omen_dextral_crystallisation", 0.0);
+
+            // Essence of the Abyss: removes 1 non-fractured mod (steerable via Crystallisation Omens)
+            // and inserts `Mark of the Abyssal Lord` on Prefix or Suffix; next Desecration deterministically
+            // replaces the Mark without needing an Omen of Light! Blocked if item already has Desecrated/Mark.
+            if self.spec.has_method(CraftingMethod::EssenceOfTheAbyss)
+                && !state.has_desecrated()
+                && state.abyss_mark == 0
+                && !state.has_unrevealed_marks()
+            {
+                let ab_cost = self.prices.get_or(
+                    "essence_of_the_abyss",
+                    self.prices.get_or("Essence of the Abyss", 0.0),
+                );
+                if ab_cost > 0.0 {
+                    let mut ab_variants: Vec<(Option<AffixSide>, String, f64)> =
+                        vec![(None, String::new(), 0.0)];
+                    if has_cryst && sin_cryst > 0.0 && state.filled_p() > 0 {
+                        ab_variants.push((
+                            Some(AffixSide::Prefix),
+                            " + Sinistral Crystallisation".into(),
+                            sin_cryst,
+                        ));
+                    }
+                    if has_cryst && dex_cryst > 0.0 && state.filled_s() > 0 {
+                        ab_variants.push((
+                            Some(AffixSide::Suffix),
+                            " + Dextral Crystallisation".into(),
+                            dex_cryst,
+                        ));
+                    }
+                    for (rem_side, suffix, omen_cost) in ab_variants {
+                        let rem = self.removal_distribution(pool, state, rem_side, false);
+                        if rem.is_empty() {
+                            continue;
+                        }
+                        let mut trans: Vec<(CraftState, f64)> = Vec::new();
+                        for (mid, p) in rem {
+                            let mp = mid.open_p_for_rare_cap(pool.max_prefixes) > 0;
+                            let ms = mid.open_s_for_rare_cap(pool.max_suffixes) > 0;
+                            let choices: &[(u8, f64)] = match (mp, ms) {
+                                (true, true) => &[(1, 0.5), (2, 0.5)],
+                                (true, false) => &[(1, 1.0)],
+                                (false, true) => &[(2, 1.0)],
+                                (false, false) => &[],
+                            };
+                            for &(mflag, sp) in choices {
+                                let mut ns = mid;
+                                ns.abyss_mark = mflag;
+                                if mflag == 1 {
+                                    ns.open_p = ns.open_p.saturating_sub(1);
+                                } else {
+                                    ns.open_s = ns.open_s.saturating_sub(1);
+                                }
+                                let ns = ns.canonicalize(
+                                    pool.goal.prefix_target_mask,
+                                    pool.goal.suffix_target_mask,
+                                    self.track_whittling,
+                                    self.track_homogenising,
+                                );
+                                trans.push((ns, p * sp));
+                            }
+                        }
+                        if !trans.is_empty() {
+                            actions.push(CraftAction {
+                                name: format!("Essence of the Abyss{suffix}"),
+                                cost: ab_cost + omen_cost,
+                                kind: TransitionKind::Standard(normalize_transitions(trans)),
+                                is_reset: false,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Essence of the Breach: removes 1 non-fractured mod (steerable via Crystallisation Omens)
+            // and adds a guaranteed FRACTURED Crafted modifier (`+20% Maximum Quality` prefix).
+            if self.spec.has_method(CraftingMethod::EssenceOfTheBreach)
+                && !state.has_any_fractured()
+                && !state.has_crafted()
+                && !state.has_unrevealed_marks()
+            {
+                let br_cost = self.prices.get_or(
+                    "essence_of_the_breach",
+                    self.prices.get_or("Essence of the Breach", 0.0),
+                );
+                if br_cost > 0.0 {
+                    let breach_target = pool
+                        .goal
+                        .targets
+                        .iter()
+                        .position(|t| t.group == "LocalMaximumQuality")
+                        .map(|i| i as u8);
+                    let mut br_variants: Vec<(Option<AffixSide>, String, f64)> = Vec::new();
+                    let bare_side = if open_p_cap > 0 {
+                        None
+                    } else {
+                        Some(AffixSide::Prefix)
+                    };
+                    br_variants.push((bare_side, String::new(), 0.0));
+                    if has_cryst && sin_cryst > 0.0 && state.filled_p() > 0 {
+                        br_variants.push((
+                            Some(AffixSide::Prefix),
+                            " + Sinistral Crystallisation".into(),
+                            sin_cryst,
+                        ));
+                    }
+                    if has_cryst && dex_cryst > 0.0 && state.filled_s() > 0 && open_p_cap > 0 {
+                        br_variants.push((
+                            Some(AffixSide::Suffix),
+                            " + Dextral Crystallisation".into(),
+                            dex_cryst,
+                        ));
+                    }
+                    for (rem_side, suffix, omen_cost) in br_variants {
+                        let rem = self.removal_distribution(pool, state, rem_side, false);
+                        if rem.is_empty() {
+                            continue;
+                        }
+                        let trans: Vec<(CraftState, f64)> = rem
+                            .into_iter()
+                            .map(|(mid, p)| {
+                                let out = match breach_target {
+                                    Some(i) => RollOutcome::Target(i),
+                                    None => RollOutcome::Junk {
+                                        side: AffixSide::Prefix,
+                                        is_low_ilvl: false,
+                                        tag_mask: 0,
+                                    },
+                                };
+                                let mut ns = self.apply_crafted_outcome(pool, mid, out);
+                                match breach_target {
+                                    Some(i) => ns.fractured.mark_target(i),
+                                    None => ns.fractured.junk_p = ns.fractured.junk_p.saturating_add(1),
+                                }
+                                (ns, p)
+                            })
+                            .collect();
+                        actions.push(CraftAction {
+                            name: format!("Essence of the Breach{suffix}"),
+                            cost: br_cost + omen_cost,
+                            kind: TransitionKind::Standard(normalize_transitions(trans)),
+                            is_reset: false,
+                        });
+                    }
+                }
+            }
+        }
+
         // --- 7. PoE1 Metamods & Scour ---
         if self.game == GameMode::Poe1 && self.spec.has_method(CraftingMethod::Poe1Metamods) {
             let meta_cost = self.prices.get_or("metamod_lock", 2.0);
@@ -2489,6 +2866,76 @@ impl ActionEngine {
             .map(|(out, p)| (self.apply_roll_outcome(pool, state, out), p))
             .collect();
         Some(normalize_transitions(raw))
+    }
+
+    /// Exact 2-mod Exalt transitions for PoE2 `Omen of Greater Exaltation`
+    /// (when `homog_tags` is `Some`, BOTH rolls check against the pre-slam baseline tags!).
+    fn build_double_exalt_transitions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        orb_floor: u32,
+        homog_tags: Option<u8>,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        let first = self.build_exalt_transitions(pool, state, None, orb_floor, homog_tags)?;
+        let mut combined: HashMap<CraftState, f64> = HashMap::new();
+        for (mid, p1) in first {
+            if let Some(second) =
+                self.build_exalt_transitions(pool, mid, None, orb_floor, homog_tags)
+            {
+                for (fin, p2) in second {
+                    *combined.entry(fin).or_insert(0.0) += p1 * p2;
+                }
+            } else {
+                *combined.entry(mid).or_insert(0.0) += p1;
+            }
+        }
+        if combined.is_empty() {
+            None
+        } else {
+            Some(normalize_transitions(combined.into_iter().collect()))
+        }
+    }
+
+    /// Roll `n_p` prefixes followed by `n_s` suffixes (for `Omen of Sinistral/Dextral Alchemy`).
+    fn roll_sided_mods(
+        &self,
+        pool: &ModPool,
+        start: CraftState,
+        n_p: usize,
+        n_s: usize,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        let mut cur: HashMap<CraftState, f64> = HashMap::new();
+        cur.insert(start, 1.0);
+        for side in std::iter::repeat_n(AffixSide::Prefix, n_p)
+            .chain(std::iter::repeat_n(AffixSide::Suffix, n_s))
+        {
+            let mut next_map: HashMap<CraftState, f64> = HashMap::new();
+            for (st, prob) in cur {
+                let dist = pool.roll_distribution_abstract(
+                    &st,
+                    Some(side),
+                    0,
+                    None,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                if dist.is_empty() {
+                    *next_map.entry(st).or_insert(0.0) += prob;
+                } else {
+                    for (out, p) in dist {
+                        let ns = self.apply_roll_outcome(pool, st, out);
+                        *next_map.entry(ns).or_insert(0.0) += prob * p;
+                    }
+                }
+            }
+            cur = next_map;
+        }
+        if cur.is_empty() {
+            None
+        } else {
+            Some(normalize_transitions(cur.into_iter().collect()))
+        }
     }
 
     fn build_poe2_chaos_transitions(
@@ -3164,17 +3611,39 @@ pub fn sanguar_for_base(tags: &[String]) -> (&'static str, &'static str) {
     }
 }
 
+pub fn is_weapon_or_jewellery(tags: &[String]) -> bool {
+    tags.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "weapon"
+                | "one_hand_weapon"
+                | "two_hand_weapon"
+                | "quiver"
+                | "ring"
+                | "amulet"
+                | "belt"
+                | "bow"
+                | "wand"
+                | "staff"
+                | "sceptre"
+                | "crossbow"
+        )
+    })
+}
+
 pub fn bloodvial_for_base(tags: &[String]) -> (&'static str, &'static str) {
     if tags
         .iter()
         .any(|t| t == "weapon" || t == "one_hand_weapon" || t == "two_hand_weapon" || t == "quiver")
     {
         ("Bloodvial of Komaki", "bloodvial_weapon")
+    } else if tags.iter().any(|t| t == "belt") {
+        ("Bloodvial of Sevira", "bloodvial_sevira")
     } else if tags.iter().any(|t| t == "ring" || t == "amulet") {
         ("Bloodvial of Rithva", "bloodvial_jewellery")
     } else if tags
         .iter()
-        .any(|t| t == "armour" || t == "body_armour" || t == "belt" || t == "shield")
+        .any(|t| t == "armour" || t == "body_armour" || t == "gloves" || t == "helmet" || t == "boots" || t == "shield")
     {
         ("Bloodvial of Eldra", "bloodvial_armour")
     } else {

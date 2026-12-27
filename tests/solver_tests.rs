@@ -603,10 +603,11 @@ fn test_perfect_essence_requires_rare_and_always_removes_mod() {
     }
 }
 
-/// 11. Regression guard: PoE2 Fracturing Orb requires >= 4 total modifiers, counts Desecrated
-///     mods toward the 4-mod minimum, and NEVER fractures a Desecrated mod -> exact 1/3 odds on 3+1!
+/// 11. Regression guard: PoE2 1.0.0 Fracturing Orb requires >= 4 FRACTURABLE modifiers
+///     (client text: "at least 4 Fracturable modifiers"; Desecrated mods do NOT count toward the 4-mod threshold
+///     and can never be fractured; 4 fracturable + 1 Desecrated = exact 1/4 odds!).
 #[test]
-fn test_unrevealed_bone_fracture_gives_one_third_odds() {
+fn test_poe2_1_0_fracturing_orb_requires_4_fracturable_mods() {
     use exile_craft_mdp::engine::state::DesecratedSlot;
 
     let ds = sample_dataset(true);
@@ -640,7 +641,7 @@ fn test_unrevealed_bone_fracture_gives_one_third_odds() {
         essences: vec![],
         salvage_rules: vec![],
         risk: RiskSpec::default(),
-    allow_legacy_methods: false,
+        allow_legacy_methods: false,
     };
 
     let pool = ModPool::build(&ds, &spec).unwrap();
@@ -657,32 +658,19 @@ fn test_unrevealed_bone_fracture_gives_one_third_odds() {
         "3-mod Rare must NOT allow Fracturing Orb"
     );
 
-    // Case B: 3 fracturable + 1 Desecrated mod (4 total!) -> LEGAL with exact 1/3 fracture chance!
+    // Case B: 3 fracturable + 1 Desecrated mod (4 total, only 3 fracturable!) -> BLOCKED in PoE2 1.0.0!
     let mut s3_plus_des = s3;
     s3_plus_des.open_s = 0;
     s3_plus_des.desecrated = DesecratedSlot::JunkSuffix { is_low_ilvl: false };
     assert_eq!(s3_plus_des.total_mods(), 4);
     assert_eq!(s3_plus_des.fracturable_mods(), 3);
     let acts_des = engine.actions_from(&pool, s3_plus_des);
-    let frac3 = acts_des
-        .iter()
-        .find(|a| a.name == "Fracturing Orb")
-        .expect("3 fracturable + 1 Desecrated (4 total) MUST qualify for Fracturing Orb");
-    if let exile_craft_mdp::engine::actions::TransitionKind::Standard(edges) = &frac3.kind {
-        let p_hit_target: f64 = edges
-            .iter()
-            .filter(|(ns, _)| ns.fractured.has_target(0))
-            .map(|(_, p)| *p)
-            .sum();
-        assert!(
-            (p_hit_target - (1.0 / 3.0)).abs() < 1e-9,
-            "expected exact 1/3 fracture chance across 3 fracturable mods (excluding Desecrated), got {p_hit_target}"
-        );
-    } else {
-        panic!("expected standard transition");
-    }
+    assert!(
+        !acts_des.iter().any(|a| a.name == "Fracturing Orb"),
+        "PoE2 1.0.0 requires >= 4 FRACTURABLE mods; 3 fracturable + 1 Desecrated must NOT qualify"
+    );
 
-    // Case C: 4 fracturable + 1 Desecrated (5 total) -> exact 1/4 fracture chance!
+    // Case C: 4 fracturable + 1 Desecrated (5 total, 4 fracturable) -> LEGAL with exact 1/4 fracture chance!
     let mut s4_plus_des = CraftState::empty_rare();
     s4_plus_des.target_mask = 1 << 0;
     s4_plus_des.open_p = 1;
@@ -2482,6 +2470,198 @@ fn test_precursor_tablet_2p2s_cap_legality_and_clipboard() {
         assert!(
             sol.bellman_residual < 1e-6 && sol.start_cost(&graph).is_finite(),
             "{spec_path}: solver failed to converge cleanly"
+        );
+    }
+}
+
+/// 33. Regression guard: Auto-loaded real CraftOfExile PoE2 1.0.0 mod weights (no placeholder weight=1,
+///     no cross-base weapon leakage onto Rings), 95-entry Essence/Alloy catalog, Omen of Greater Exaltation,
+///     Coronation/Alchemy Omens, Lich Desecration Omens, Essence of the Abyss (Mark of the Abyssal Lord),
+///     and Essence of the Breach!
+#[test]
+fn test_real_poe2_weights_and_new_1_0_omens_abyss_breach() {
+    use exile_craft_mdp::engine::actions::TransitionKind;
+
+    let live_dir = std::path::Path::new("data/live/repoe");
+    if !live_dir.join("mods.json").exists() {
+        return;
+    }
+    let ds = RepoeDataset::load(live_dir, None).unwrap();
+
+    // 1. Verify real PoE2 1.0.0 weights auto-loaded (T1 %Phys = 25 vs T8 %Phys = 1000 — NOT uniform 1!)
+    //    AND verify weapon mods NEVER leak onto Breach Ring!
+    let bow = ds.find_base("Gemini Bow").unwrap();
+    let bow_mods = ds.mods_for_base(bow, 82, false);
+    let phys_t8 = bow_mods
+        .iter()
+        .find(|m| m.id == "LocalIncreasedPhysicalDamagePercent1")
+        .expect("T8 %Phys on Gemini Bow");
+    let phys_t1 = bow_mods
+        .iter()
+        .find(|m| m.id == "LocalIncreasedPhysicalDamagePercent8")
+        .expect("T1 %Phys on Gemini Bow");
+    assert_eq!(phys_t8.weight, 1000, "expected real T8 %Phys weight 1000");
+    assert_eq!(phys_t1.weight, 25, "expected real T1 %Phys weight 25");
+
+    let ring = ds.find_base("Breach Ring").unwrap();
+    let ring_mods = ds.mods_for_base(ring, 82, false);
+    assert!(
+        !ring_mods.iter().any(|m| m.id == "LocalIncreasedPhysicalDamagePercent1"),
+        "global_weights overlay must NEVER leak weapon mods onto Breach Ring!"
+    );
+
+    // 2. Verify full 95-entry Essence & Alloy catalog auto-loaded!
+    assert!(
+        ds.essences.len() >= 90,
+        "expected >=90 PoE2 1.0.0 Essences & Alloys, got {}",
+        ds.essences.len()
+    );
+    for req_name in [
+        "Celestial Alloy",
+        "Adaptive Alloy",
+        "Essence of Horror",
+        "Essence of Hysteria",
+        "Essence of the Abyss",
+        "Essence of the Breach",
+        "Bloodbound Essence",
+        "Essence of the Sanguar",
+    ] {
+        assert!(
+            ds.essences.contains_key(req_name),
+            "missing PoE2 1.0.0 essence/alloy '{req_name}'"
+        );
+    }
+
+    // 3. Verify Omen of Greater Exaltation (+2 mods), Coronation/Alchemy Omens, Lich Desecration Omens,
+    //    Essence of the Abyss (Mark of the Abyssal Lord -> deterministic Desecration), and Essence of the Breach!
+    let mut prices = sample_prices();
+    prices.prices.insert("omen_greater_exaltation".into(), 0.05);
+    prices.prices.insert("omen_sinistral_coronation".into(), 0.05);
+    prices.prices.insert("omen_dextral_coronation".into(), 0.05);
+    prices.prices.insert("omen_sinistral_alchemy".into(), 0.04);
+    prices.prices.insert("omen_dextral_alchemy".into(), 0.04);
+    prices.prices.insert("omen_of_the_liege".into(), 0.45);
+    prices.prices.insert("omen_of_the_blackblooded".into(), 0.45);
+    prices.prices.insert("omen_of_the_sovereign".into(), 0.45);
+    prices.prices.insert("essence_of_the_abyss".into(), 0.04);
+    prices.prices.insert("essence_of_the_breach".into(), 0.12);
+
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Gemini Bow".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "LocalPhysicalDamagePercent".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "IncreasedAttackSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 2,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::Alchemy,
+            CraftingMethod::Regal,
+            CraftingMethod::NormalExalt,
+            CraftingMethod::GreaterExalt,
+            CraftingMethod::GreaterExaltationOmen,
+            CraftingMethod::CoronationAlchemyOmens,
+            CraftingMethod::Desecration,
+            CraftingMethod::LichDesecrationOmens,
+            CraftingMethod::EssenceOfTheAbyss,
+            CraftingMethod::EssenceOfTheBreach,
+            CraftingMethod::CrystallisationOmens,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+        allow_legacy_methods: false,
+    };
+
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_normal(), 0.25);
+
+    // 3a. Sinistral Alchemy -> strictly 3P / 1S!
+    let n_acts = engine.actions_from(&pool, CraftState::empty_normal());
+    let sin_alch = n_acts
+        .iter()
+        .find(|a| a.name == "Orb of Alchemy + Sinistral Alchemy")
+        .expect("Sinistral Alchemy must be offered on Normal gear");
+    if let TransitionKind::Standard(edges) = &sin_alch.kind {
+        assert!(edges.iter().all(|(ns, _)| ns.filled_p() == 3 && ns.filled_s() == 1));
+    }
+
+    // 3b. Sinistral Coronation on 1-mod Magic -> adds strictly a Prefix!
+    let mut magic_s = CraftState::empty_rare();
+    magic_s.rarity = ItemRarity::Magic;
+    magic_s.open_s = 2; // 0P / 1S
+    let m_acts = engine.actions_from(&pool, magic_s);
+    let sin_coro = m_acts
+        .iter()
+        .find(|a| a.name == "Regal Orb + Sinistral Coronation")
+        .expect("Sinistral Coronation must be offered on Magic item");
+    if let TransitionKind::Standard(edges) = &sin_coro.kind {
+        assert!(edges.iter().all(|(ns, _)| ns.filled_p() == 1 && ns.filled_s() == 1));
+    }
+
+    // 3c. Omen of Greater Exaltation on 2-mod Rare -> adds strictly +2 mods (to 4 total)!
+    let mut rare_2 = CraftState::empty_rare();
+    rare_2.open_p = 2; // 1P
+    rare_2.open_s = 2; // 1S
+    let r_acts = engine.actions_from(&pool, rare_2);
+    let g_ex = r_acts
+        .iter()
+        .find(|a| a.name == "Greater Exalted Orb + Greater Exaltation")
+        .expect("Greater Exalted Orb + Greater Exaltation must be offered when >=2 open slots");
+    if let TransitionKind::Standard(edges) = &g_ex.kind {
+        assert!(edges.iter().all(|(ns, _)| ns.total_mods() == 4));
+    }
+
+    // 3d. Lich Desecration Omen (Amanamu / Omen of the Liege) offered on Gemini Bow!
+    assert!(
+        r_acts.iter().any(|a| a.name.contains("Omen of the Liege (Amanamu)")),
+        "Lich Desecration Omen (Amanamu) must be offered on Gemini Bow"
+    );
+
+    // 3e. Essence of the Abyss + Sinistral Crystallisation -> Mark of the Abyssal Lord -> deterministic Desecration!
+    let ab_act = r_acts
+        .iter()
+        .find(|a| a.name == "Essence of the Abyss + Sinistral Crystallisation")
+        .expect("Essence of the Abyss + Sinistral Crystallisation must be offered");
+    let marked = match &ab_act.kind {
+        TransitionKind::Standard(edges) => edges[0].0,
+        _ => panic!("expected standard"),
+    };
+    assert!(marked.abyss_mark == 1 || marked.abyss_mark == 2, "must set Mark of the Abyssal Lord");
+    let post_mark_acts = engine.actions_from(&pool, marked);
+    assert!(
+        post_mark_acts
+            .iter()
+            .any(|a| a.name.contains("Mark of the Abyssal Lord")),
+        "Desecration must deterministically target Mark of the Abyssal Lord!"
+    );
+
+    // 3f. Essence of the Breach -> adds a guaranteed FRACTURED + Crafted mod!
+    let br_act = r_acts
+        .iter()
+        .find(|a| a.name == "Essence of the Breach + Sinistral Crystallisation")
+        .expect("Essence of the Breach must be offered");
+    if let TransitionKind::Standard(edges) = &br_act.kind {
+        assert!(
+            edges.iter().all(|(ns, _)| ns.has_any_fractured() && ns.has_crafted()),
+            "Essence of the Breach must produce a Fractured + Crafted modifier!"
         );
     }
 }

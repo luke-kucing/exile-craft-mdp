@@ -205,6 +205,19 @@ pub enum CraftingMethod {
     GreaterChaos,
     PerfectChaos,
     SinistralDextralOmens,
+    /// PoE2 `Omen of Greater Exaltation`: next Normal/Greater/Perfect Exalted Orb adds 2 modifiers.
+    GreaterExaltationOmen,
+    /// PoE2 `Omen of Sinistral/Dextral Coronation` (prefix/suffix-only Regal) & `Sinistral/Dextral Alchemy`.
+    CoronationAlchemyOmens,
+    /// PoE2 Lich Desecration Omens (`Omen of the Liege` Amanamu, `Omen of the Blackblooded` Kurgal,
+    /// `Omen of the Sovereign` Ulaman) — guarantee a specific Lich pool on Weapon/Jewellery Desecration.
+    LichDesecrationOmens,
+    /// PoE2 `Essence of the Abyss`: removes 1 mod (steerable via Crystallisation Omens) and inserts
+    /// `Mark of the Abyssal Lord`, which the next Abyssal Bone deterministically replaces with a Desecrated mod.
+    EssenceOfTheAbyss,
+    /// PoE2 `Essence of the Breach`: removes 1 mod (steerable via Crystallisation Omens) and adds a
+    /// guaranteed FRACTURED Crafted modifier (`+20% Maximum Quality`).
+    EssenceOfTheBreach,
     ChaosWhittling,
     /// Legacy / Pre-0.4 PoE2 omen (removed from drop tables; disabled in 1.0.0 specs).
     HomogenisingExalt,

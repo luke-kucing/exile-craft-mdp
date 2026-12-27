@@ -1,80 +1,33 @@
 {
-  "Greater Essence of Abrasion": {
-    "name": "Greater Essence of Abrasion",
-    "tier": 3,
-    "behavior": "poe2_magic_upgrade",
-    "mods": {
-      "TrapTool": "OverlayEssenceGreaterFlatPhys",
-      "Trap": "OverlayEssenceGreaterFlatPhys",
-      "Bow": "OverlayEssenceGreaterFlatPhys",
-      "default": "OverlayEssenceGreaterFlatPhys"
-    }
-  },
-  "Perfect Essence of Abrasion": {
-    "name": "Perfect Essence of Abrasion",
+  "Adaptive Alloy": {
+    "name": "Adaptive Alloy",
     "tier": 4,
     "behavior": "poe2_perfect_swap",
     "mods": {
-      "TrapTool": "OverlayEssencePerfectFlatPhys",
-      "Trap": "OverlayEssencePerfectFlatPhys",
-      "Bow": "OverlayEssencePerfectFlatPhys",
-      "default": "OverlayEssencePerfectFlatPhys"
+      "Gloves": "AlloyAttackSpeedIfMissingWardRecently1",
+      "Sceptre": "AlloyPuppetMasterChance1",
+      "Staff": "AlloyDamageAsExtraFireTwoHandWhileMissingRunicWard1",
+      "Wand": "AlloyDamageAsExtraFireWhileMissingRunicWard1"
     }
   },
-  "Greater Essence of Haste": {
-    "name": "Greater Essence of Haste",
-    "tier": 3,
-    "behavior": "poe2_magic_upgrade",
-    "mods": {
-      "TrapTool": "OverlayEssenceGreaterAttackSpeed",
-      "Trap": "OverlayEssenceGreaterAttackSpeed",
-      "Bow": "OverlayEssenceGreaterAttackSpeed",
-      "Gloves": "OverlayEssenceGreaterAttackSpeed",
-      "default": "OverlayEssenceGreaterAttackSpeed"
-    }
-  },
-  "Perfect Essence of Haste": {
-    "name": "Perfect Essence of Haste",
+  "Bloodbound Essence": {
+    "name": "Bloodbound Essence",
     "tier": 4,
     "behavior": "poe2_perfect_swap",
     "mods": {
-      "TrapTool": "OverlayEssencePerfectAttackSpeed",
-      "Trap": "OverlayEssencePerfectAttackSpeed",
-      "Bow": "OverlayEssencePerfectAttackSpeed",
-      "Gloves": "OverlayEssencePerfectAttackSpeed",
-      "default": "OverlayEssencePerfectAttackSpeed"
-    }
-  },
-  "Perfect Essence of Battle": {
-    "name": "Perfect Essence of Battle",
-    "tier": 4,
-    "behavior": "poe2_perfect_swap",
-    "mods": {
-      "TrapTool": "OverlayEssencePerfectBattle",
-      "Trap": "OverlayEssencePerfectBattle",
-      "Bow": "OverlayEssencePerfectBattle",
-      "default": "OverlayEssencePerfectBattle"
-    }
-  },
-  "Perfect Essence of Sorcery": {
-    "name": "Perfect Essence of Sorcery",
-    "tier": 4,
-    "behavior": "poe2_perfect_swap",
-    "mods": {
-      "Wand": "OverlayEssencePerfectSorcery",
-      "default": "OverlayEssencePerfectSorcery"
-    }
-  },
-  "Perfect Essence of Enhancement": {
-    "name": "Perfect Essence of Enhancement",
-    "tier": 4,
-    "behavior": "poe2_perfect_swap",
-    "mods": {
-      "Body Armour": "OverlayEssencePerfectEnhancement",
-      "Gloves": "OverlayEssencePerfectEnhancement",
-      "Boots": "OverlayEssencePerfectEnhancement",
-      "Helmet": "OverlayEssencePerfectEnhancement",
-      "default": "OverlayEssencePerfectEnhancement"
+      "Bow": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "Crossbow": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "Claw": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "Dagger": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "Flail": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "One Hand Axe": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "One Hand Mace": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "One Hand Sword": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "Spear": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "Two Hand Axe": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "Two Hand Mace": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "Two Hand Sword": "EssenceVampireCorruptedBloodWithCriticalHits1",
+      "Warstaff": "EssenceVampireCorruptedBloodWithCriticalHits1"
     }
   },
   "Celestial Alloy": {
@@ -82,10 +35,1506 @@
     "tier": 4,
     "behavior": "poe2_perfect_swap",
     "mods": {
-      "TrapTool": "OverlayCelestialAlloyCrit",
+      "Bow": "AlloyAccuracyAttackSpeedHybrid1",
+      "Crossbow": "AlloyAccuracyAttackSpeedHybrid1",
+      "Dagger": "AlloyAccuracyAttackSpeedHybrid1",
+      "Flail": "AlloyAccuracyAttackSpeedHybrid1",
+      "One Hand Axe": "AlloyAccuracyAttackSpeedHybrid1",
+      "One Hand Mace": "AlloyAccuracyAttackSpeedHybrid1",
+      "One Hand Sword": "AlloyAccuracyAttackSpeedHybrid1",
+      "Spear": "AlloyAccuracyAttackSpeedHybrid1",
+      "Staff": "AlloySpellLevelManaHybrid1",
+      "Talisman": "AlloyAccuracyAttackSpeedHybrid1",
       "Trap": "OverlayCelestialAlloyCrit",
-      "Bow": "OverlayCelestialAlloyCrit",
-      "default": "OverlayCelestialAlloyCrit"
+      "TrapTool": "OverlayCelestialAlloyCrit",
+      "Two Hand Axe": "AlloyAccuracyAttackSpeedHybrid1",
+      "Two Hand Mace": "AlloyAccuracyAttackSpeedHybrid1",
+      "Two Hand Sword": "AlloyAccuracyAttackSpeedHybrid1",
+      "Wand": "AlloySpellLevelManaHybrid1",
+      "Warstaff": "AlloyAccuracyAttackSpeedHybrid1"
+    }
+  },
+  "Cyclonic Alloy": {
+    "name": "Cyclonic Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Body Armour": "AlloyReducedSlowPotency1",
+      "Boots": "AlloySkillEffectDuration1",
+      "Gloves": "AlloyDamagingAilmentDuration1",
+      "Helmet": "AlloyArchonDuration1"
+    }
+  },
+  "Essence of Abrasion": {
+    "name": "Essence of Abrasion",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedPhysicalDamage5",
+      "Crossbow": "LocalAddedPhysicalDamage5",
+      "Dagger": "LocalAddedPhysicalDamage5",
+      "Flail": "LocalAddedPhysicalDamage5",
+      "One Hand Axe": "LocalAddedPhysicalDamage5",
+      "One Hand Mace": "LocalAddedPhysicalDamage5",
+      "One Hand Sword": "LocalAddedPhysicalDamage5",
+      "Spear": "LocalAddedPhysicalDamage5",
+      "Talisman": "LocalAddedPhysicalDamageTwoHand5",
+      "Two Hand Axe": "LocalAddedPhysicalDamageTwoHand5",
+      "Two Hand Mace": "LocalAddedPhysicalDamageTwoHand5",
+      "Two Hand Sword": "LocalAddedPhysicalDamageTwoHand5",
+      "Warstaff": "LocalAddedPhysicalDamageTwoHand5"
+    }
+  },
+  "Essence of Alacrity": {
+    "name": "Essence of Alacrity",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Focus": "IncreasedCastSpeed3",
+      "Staff": "IncreasedCastSpeedTwoHand3",
+      "Wand": "IncreasedCastSpeed3"
+    }
+  },
+  "Essence of Battle": {
+    "name": "Essence of Battle",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalIncreasedAccuracy5",
+      "Crossbow": "LocalIncreasedAccuracy5",
+      "Dagger": "LocalIncreasedAccuracy5",
+      "Flail": "LocalIncreasedAccuracy5",
+      "One Hand Axe": "LocalIncreasedAccuracy5",
+      "One Hand Mace": "LocalIncreasedAccuracy5",
+      "One Hand Sword": "LocalIncreasedAccuracy5",
+      "Spear": "LocalIncreasedAccuracy5",
+      "Talisman": "LocalIncreasedAccuracy5",
+      "Two Hand Axe": "LocalIncreasedAccuracy5",
+      "Two Hand Mace": "LocalIncreasedAccuracy5",
+      "Two Hand Sword": "LocalIncreasedAccuracy5",
+      "Warstaff": "LocalIncreasedAccuracy5"
+    }
+  },
+  "Essence of Command": {
+    "name": "Essence of Command",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Sceptre": "NearbyAlliesAllDamage4"
+    }
+  },
+  "Essence of Delirium": {
+    "name": "Essence of Delirium",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Body Armour": "EssenceGrantedPassive"
+    }
+  },
+  "Essence of Electricity": {
+    "name": "Essence of Electricity",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedLightningDamage5",
+      "Crossbow": "LocalAddedLightningDamage5",
+      "Dagger": "LocalAddedLightningDamage5",
+      "Flail": "LocalAddedLightningDamage5",
+      "One Hand Axe": "LocalAddedLightningDamage5",
+      "One Hand Mace": "LocalAddedLightningDamage5",
+      "One Hand Sword": "LocalAddedLightningDamage5",
+      "Spear": "LocalAddedLightningDamage5",
+      "Talisman": "LocalAddedLightningDamageTwoHand5",
+      "Two Hand Axe": "LocalAddedLightningDamageTwoHand5",
+      "Two Hand Mace": "LocalAddedLightningDamageTwoHand5",
+      "Two Hand Sword": "LocalAddedLightningDamageTwoHand5",
+      "Warstaff": "LocalAddedLightningDamageTwoHand5"
+    }
+  },
+  "Essence of Enhancement": {
+    "name": "Essence of Enhancement",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Body Armour": "LocalIncreasedArmourAndEnergyShield4",
+      "Boots": "LocalIncreasedArmourAndEnergyShield4",
+      "Focus": "LocalIncreasedEnergyShieldPercent4",
+      "Gloves": "LocalIncreasedArmourAndEnergyShield4",
+      "Helmet": "LocalIncreasedArmourAndEnergyShield4",
+      "Shield": "LocalIncreasedArmourAndEnergyShield4"
+    }
+  },
+  "Essence of Flames": {
+    "name": "Essence of Flames",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedFireDamage5",
+      "Crossbow": "LocalAddedFireDamage5",
+      "Dagger": "LocalAddedFireDamage5",
+      "Flail": "LocalAddedFireDamage5",
+      "One Hand Axe": "LocalAddedFireDamage5",
+      "One Hand Mace": "LocalAddedFireDamage5",
+      "One Hand Sword": "LocalAddedFireDamage5",
+      "Spear": "LocalAddedFireDamage5",
+      "Talisman": "LocalAddedFireDamageTwoHand5",
+      "Two Hand Axe": "LocalAddedFireDamageTwoHand5",
+      "Two Hand Mace": "LocalAddedFireDamageTwoHand5",
+      "Two Hand Sword": "LocalAddedFireDamageTwoHand5",
+      "Warstaff": "LocalAddedFireDamageTwoHand5"
+    }
+  },
+  "Essence of Grounding": {
+    "name": "Essence of Grounding",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "LightningResist4",
+      "Belt": "LightningResist4",
+      "Body Armour": "LightningResist4",
+      "Boots": "LightningResist4",
+      "Focus": "LightningResist4",
+      "Gloves": "LightningResist4",
+      "Helmet": "LightningResist4",
+      "Ring": "LightningResist4",
+      "Shield": "LightningResist4"
+    }
+  },
+  "Essence of Haste": {
+    "name": "Essence of Haste",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalIncreasedAttackSpeed3",
+      "Crossbow": "LocalIncreasedAttackSpeed3",
+      "Dagger": "LocalIncreasedAttackSpeed5",
+      "Flail": "LocalIncreasedAttackSpeed5",
+      "One Hand Axe": "LocalIncreasedAttackSpeed5",
+      "One Hand Mace": "LocalIncreasedAttackSpeed5",
+      "One Hand Sword": "LocalIncreasedAttackSpeed5",
+      "Spear": "LocalIncreasedAttackSpeed5",
+      "Talisman": "LocalIncreasedAttackSpeed5",
+      "Two Hand Axe": "LocalIncreasedAttackSpeed5",
+      "Two Hand Mace": "LocalIncreasedAttackSpeed5",
+      "Two Hand Sword": "LocalIncreasedAttackSpeed5",
+      "Warstaff": "LocalIncreasedAttackSpeed5"
+    }
+  },
+  "Essence of Horror": {
+    "name": "Essence of Horror",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Boots": "EssenceLocalRuneAndSoulCoreEffect1",
+      "Gloves": "EssenceLocalRuneAndSoulCoreEffect1"
+    }
+  },
+  "Essence of Hysteria": {
+    "name": "Essence of Hysteria",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Amulet": "DamageTakenGainedAsLife4_",
+      "Belt": "StunThreshold10",
+      "Body Armour": "AttackerTakesDamage6",
+      "Boots": "MovementVelocity5",
+      "Focus": "EnergyShieldRechargeRate5______",
+      "Gloves": "CriticalMultiplier4",
+      "Helmet": "GlobalMinionSpellSkillGemLevel1",
+      "Quiver": "DamageWithBows5",
+      "Ring": "ManaRegeneration5",
+      "Shield": "LocalBlockChance2"
+    }
+  },
+  "Essence of Ice": {
+    "name": "Essence of Ice",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedColdDamage5",
+      "Crossbow": "LocalAddedColdDamage5",
+      "Dagger": "LocalAddedColdDamage5",
+      "Flail": "LocalAddedColdDamage5",
+      "One Hand Axe": "LocalAddedColdDamage5",
+      "One Hand Mace": "LocalAddedColdDamage5",
+      "One Hand Sword": "LocalAddedColdDamage5",
+      "Spear": "LocalAddedColdDamage5",
+      "Talisman": "LocalAddedColdDamageTwoHand5",
+      "Two Hand Axe": "LocalAddedColdDamageTwoHand5",
+      "Two Hand Mace": "LocalAddedColdDamageTwoHand5",
+      "Two Hand Sword": "LocalAddedColdDamageTwoHand5",
+      "Warstaff": "LocalAddedColdDamageTwoHand5"
+    }
+  },
+  "Essence of Insanity": {
+    "name": "Essence of Insanity",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Belt": "EssenceCorruptForTwoEnchantments1"
+    }
+  },
+  "Essence of Insulation": {
+    "name": "Essence of Insulation",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "FireResist4",
+      "Belt": "FireResist4",
+      "Body Armour": "FireResist4",
+      "Boots": "FireResist4",
+      "Focus": "FireResist4",
+      "Gloves": "FireResist4",
+      "Helmet": "FireResist4",
+      "Ring": "FireResist4",
+      "Shield": "FireResist4"
+    }
+  },
+  "Essence of Opulence": {
+    "name": "Essence of Opulence",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "ItemFoundRarityIncrease2",
+      "Boots": "ItemFoundRarityIncrease2",
+      "Gloves": "ItemFoundRarityIncrease2",
+      "Helmet": "ItemFoundRarityIncrease2",
+      "Ring": "ItemFoundRarityIncrease2"
+    }
+  },
+  "Essence of Ruin": {
+    "name": "Essence of Ruin",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "ChaosResist2",
+      "Belt": "ChaosResist2",
+      "Body Armour": "ChaosResist2",
+      "Boots": "ChaosResist2",
+      "Focus": "ChaosResist2",
+      "Gloves": "ChaosResist2",
+      "Helmet": "ChaosResist2",
+      "Ring": "ChaosResist2",
+      "Shield": "ChaosResist2"
+    }
+  },
+  "Essence of Seeking": {
+    "name": "Essence of Seeking",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalCriticalStrikeChance3",
+      "Crossbow": "LocalCriticalStrikeChance3",
+      "Dagger": "LocalCriticalStrikeChance3",
+      "Flail": "LocalCriticalStrikeChance3",
+      "Focus": "SpellCriticalStrikeChance3",
+      "One Hand Axe": "LocalCriticalStrikeChance3",
+      "One Hand Mace": "LocalCriticalStrikeChance3",
+      "One Hand Sword": "LocalCriticalStrikeChance3",
+      "Spear": "LocalCriticalStrikeChance3",
+      "Staff": "SpellCriticalStrikeChanceTwoHand3",
+      "Talisman": "LocalCriticalStrikeChance3",
+      "Two Hand Axe": "LocalCriticalStrikeChance3",
+      "Two Hand Mace": "LocalCriticalStrikeChance3",
+      "Two Hand Sword": "LocalCriticalStrikeChance3",
+      "Wand": "SpellCriticalStrikeChance3",
+      "Warstaff": "LocalCriticalStrikeChance3"
+    }
+  },
+  "Essence of Sorcery": {
+    "name": "Essence of Sorcery",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Focus": "SpellDamageOnWeapon4",
+      "Staff": "SpellDamageOnTwoHandWeapon4",
+      "Wand": "SpellDamageOnWeapon4"
+    }
+  },
+  "Essence of Thawing": {
+    "name": "Essence of Thawing",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "ColdResist4",
+      "Belt": "ColdResist4",
+      "Body Armour": "ColdResist4",
+      "Boots": "ColdResist4",
+      "Focus": "ColdResist4",
+      "Gloves": "ColdResist4",
+      "Helmet": "ColdResist4",
+      "Ring": "ColdResist4",
+      "Shield": "ColdResist4"
+    }
+  },
+  "Essence of the Abyss": {
+    "name": "Essence of the Abyss",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Amulet": "EssenceAbyssPrefix",
+      "Belt": "EssenceAbyssPrefix",
+      "Body Armour": "EssenceAbyssPrefix",
+      "Boots": "EssenceAbyssPrefix",
+      "Bow": "EssenceAbyssPrefix",
+      "Crossbow": "EssenceAbyssPrefix",
+      "Dagger": "EssenceAbyssPrefix",
+      "Flail": "EssenceAbyssPrefix",
+      "Focus": "EssenceAbyssPrefix",
+      "Gloves": "EssenceAbyssPrefix",
+      "Helmet": "EssenceAbyssPrefix",
+      "One Hand Axe": "EssenceAbyssPrefix",
+      "One Hand Mace": "EssenceAbyssPrefix",
+      "One Hand Sword": "EssenceAbyssPrefix",
+      "Quiver": "EssenceAbyssPrefix",
+      "Ring": "EssenceAbyssPrefix",
+      "Sceptre": "EssenceAbyssPrefix",
+      "Shield": "EssenceAbyssPrefix",
+      "Spear": "EssenceAbyssPrefix",
+      "Staff": "EssenceAbyssPrefix",
+      "Talisman": "EssenceAbyssPrefix",
+      "Two Hand Axe": "EssenceAbyssPrefix",
+      "Two Hand Mace": "EssenceAbyssPrefix",
+      "Two Hand Sword": "EssenceAbyssPrefix",
+      "Wand": "EssenceAbyssPrefix",
+      "Warstaff": "EssenceAbyssPrefix"
+    }
+  },
+  "Essence of the Body": {
+    "name": "Essence of the Body",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "IncreasedLife6",
+      "Belt": "IncreasedLife7",
+      "Body Armour": "IncreasedLife7",
+      "Boots": "IncreasedLife6",
+      "Gloves": "IncreasedLife6",
+      "Helmet": "IncreasedLife7",
+      "Ring": "IncreasedLife6",
+      "Shield": "IncreasedLife7"
+    }
+  },
+  "Essence of the Breach": {
+    "name": "Essence of the Breach",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Amulet": "EssenceBreach",
+      "Ring": "EssenceBreach"
+    }
+  },
+  "Essence of the Infinite": {
+    "name": "Essence of the Infinite",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "Strength4",
+      "Belt": "Strength4",
+      "Body Armour": "Strength4",
+      "Boots": "Strength4",
+      "Bow": "Dexterity4",
+      "Crossbow": "Strength4",
+      "Dagger": "Dexterity4",
+      "Flail": "Strength4",
+      "Focus": "Intelligence4",
+      "Gloves": "Strength4",
+      "Helmet": "Strength4",
+      "One Hand Axe": "Strength4",
+      "One Hand Mace": "Strength4",
+      "One Hand Sword": "Strength4",
+      "Quiver": "Dexterity4",
+      "Ring": "Strength4",
+      "Sceptre": "Strength4",
+      "Shield": "Strength4",
+      "Spear": "Strength4",
+      "Staff": "Intelligence4",
+      "Talisman": "Strength4",
+      "Two Hand Axe": "Strength4",
+      "Two Hand Mace": "Strength4",
+      "Two Hand Sword": "Strength4",
+      "Wand": "Intelligence4",
+      "Warstaff": "Dexterity4"
+    }
+  },
+  "Essence of the Mind": {
+    "name": "Essence of the Mind",
+    "tier": 2,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "IncreasedMana7",
+      "Belt": "IncreasedMana6",
+      "Boots": "IncreasedMana6",
+      "Gloves": "IncreasedMana6",
+      "Helmet": "IncreasedMana6",
+      "Ring": "IncreasedMana7"
+    }
+  },
+  "Essence of the Sanguar": {
+    "name": "Essence of the Sanguar",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Wand": "EssenceVampireCorruptedBloodWithEmpoweredSpells1",
+      "Staff": "EssenceVampireCorruptedBloodWithEmpoweredSpells1",
+      "Sceptre": "EssenceVampireCorruptedBloodWithEmpoweredSpells1"
+    }
+  },
+  "Expansive Alloy": {
+    "name": "Expansive Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Body Armour": "AlloyPresenceAreaOfEffect1",
+      "Boots": "AlloyTemporaryMinionSkillLimit1",
+      "Gloves": "AlloyRemnantPickupRange1",
+      "Helmet": "AlloyManaCostEfficiency1"
+    }
+  },
+  "Greater Essence of Abrasion": {
+    "name": "Greater Essence of Abrasion",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedPhysicalDamage7",
+      "Crossbow": "LocalAddedPhysicalDamage7",
+      "Dagger": "LocalAddedPhysicalDamage7",
+      "Flail": "LocalAddedPhysicalDamage7",
+      "One Hand Axe": "LocalAddedPhysicalDamage7",
+      "One Hand Mace": "LocalAddedPhysicalDamage7",
+      "One Hand Sword": "LocalAddedPhysicalDamage7",
+      "Spear": "LocalAddedPhysicalDamage7",
+      "Talisman": "LocalAddedPhysicalDamageTwoHand7",
+      "Trap": "OverlayEssenceGreaterFlatPhys",
+      "TrapTool": "OverlayEssenceGreaterFlatPhys",
+      "Two Hand Axe": "LocalAddedPhysicalDamageTwoHand7",
+      "Two Hand Mace": "LocalAddedPhysicalDamageTwoHand7",
+      "Two Hand Sword": "LocalAddedPhysicalDamageTwoHand7",
+      "Warstaff": "LocalAddedPhysicalDamageTwoHand7"
+    }
+  },
+  "Greater Essence of Alacrity": {
+    "name": "Greater Essence of Alacrity",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Focus": "IncreasedCastSpeed5",
+      "Staff": "IncreasedCastSpeedTwoHand5",
+      "Wand": "IncreasedCastSpeed5"
+    }
+  },
+  "Greater Essence of Battle": {
+    "name": "Greater Essence of Battle",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalIncreasedAccuracy7",
+      "Crossbow": "LocalIncreasedAccuracy7",
+      "Dagger": "LocalIncreasedAccuracy7",
+      "Flail": "LocalIncreasedAccuracy7",
+      "Gloves": "IncreasedAccuracy7",
+      "One Hand Axe": "LocalIncreasedAccuracy7",
+      "One Hand Mace": "LocalIncreasedAccuracy7",
+      "One Hand Sword": "LocalIncreasedAccuracy7",
+      "Quiver": "IncreasedAccuracy7",
+      "Spear": "LocalIncreasedAccuracy7",
+      "Talisman": "LocalIncreasedAccuracy7",
+      "Two Hand Axe": "LocalIncreasedAccuracy7",
+      "Two Hand Mace": "LocalIncreasedAccuracy7",
+      "Two Hand Sword": "LocalIncreasedAccuracy7",
+      "Warstaff": "LocalIncreasedAccuracy7"
+    }
+  },
+  "Greater Essence of Command": {
+    "name": "Greater Essence of Command",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Sceptre": "NearbyAlliesAllDamage6"
+    }
+  },
+  "Greater Essence of Electricity": {
+    "name": "Greater Essence of Electricity",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedLightningDamage7",
+      "Crossbow": "LocalAddedLightningDamage7",
+      "Dagger": "LocalAddedLightningDamage7",
+      "Flail": "LocalAddedLightningDamage7",
+      "One Hand Axe": "LocalAddedLightningDamage7",
+      "One Hand Mace": "LocalAddedLightningDamage7",
+      "One Hand Sword": "LocalAddedLightningDamage7",
+      "Spear": "LocalAddedLightningDamage7",
+      "Talisman": "LocalAddedLightningDamageTwoHand7",
+      "Two Hand Axe": "LocalAddedLightningDamageTwoHand7",
+      "Two Hand Mace": "LocalAddedLightningDamageTwoHand7",
+      "Two Hand Sword": "LocalAddedLightningDamageTwoHand7",
+      "Warstaff": "LocalAddedLightningDamageTwoHand7"
+    }
+  },
+  "Greater Essence of Enhancement": {
+    "name": "Greater Essence of Enhancement",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Body Armour": "LocalIncreasedArmourAndEnergyShield5",
+      "Boots": "LocalIncreasedArmourAndEnergyShield5",
+      "Focus": "LocalIncreasedEnergyShieldPercent5",
+      "Gloves": "LocalIncreasedArmourAndEnergyShield5",
+      "Helmet": "LocalIncreasedArmourAndEnergyShield5",
+      "Shield": "LocalIncreasedArmourAndEnergyShield5"
+    }
+  },
+  "Greater Essence of Flames": {
+    "name": "Greater Essence of Flames",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedFireDamage7",
+      "Crossbow": "LocalAddedFireDamage7",
+      "Dagger": "LocalAddedFireDamage7",
+      "Flail": "LocalAddedFireDamage7",
+      "One Hand Axe": "LocalAddedFireDamage7",
+      "One Hand Mace": "LocalAddedFireDamage7",
+      "One Hand Sword": "LocalAddedFireDamage7",
+      "Spear": "LocalAddedFireDamage7",
+      "Talisman": "LocalAddedFireDamageTwoHand7",
+      "Two Hand Axe": "LocalAddedFireDamageTwoHand7",
+      "Two Hand Mace": "LocalAddedFireDamageTwoHand7",
+      "Two Hand Sword": "LocalAddedFireDamageTwoHand7",
+      "Warstaff": "LocalAddedFireDamageTwoHand7"
+    }
+  },
+  "Greater Essence of Grounding": {
+    "name": "Greater Essence of Grounding",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "LightningResist6",
+      "Belt": "LightningResist6",
+      "Body Armour": "LightningResist6",
+      "Boots": "LightningResist6",
+      "Focus": "LightningResist6",
+      "Gloves": "LightningResist6",
+      "Helmet": "LightningResist6",
+      "Ring": "LightningResist6",
+      "Shield": "LightningResist6"
+    }
+  },
+  "Greater Essence of Haste": {
+    "name": "Greater Essence of Haste",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalIncreasedAttackSpeed4",
+      "Crossbow": "LocalIncreasedAttackSpeed4",
+      "Dagger": "LocalIncreasedAttackSpeed7",
+      "Flail": "LocalIncreasedAttackSpeed7",
+      "One Hand Axe": "LocalIncreasedAttackSpeed7",
+      "One Hand Mace": "LocalIncreasedAttackSpeed7",
+      "One Hand Sword": "LocalIncreasedAttackSpeed7",
+      "Spear": "LocalIncreasedAttackSpeed7",
+      "Talisman": "LocalIncreasedAttackSpeed7",
+      "Trap": "OverlayEssenceGreaterAttackSpeed",
+      "TrapTool": "OverlayEssenceGreaterAttackSpeed",
+      "Two Hand Axe": "LocalIncreasedAttackSpeed7",
+      "Two Hand Mace": "LocalIncreasedAttackSpeed7",
+      "Two Hand Sword": "LocalIncreasedAttackSpeed7",
+      "Warstaff": "LocalIncreasedAttackSpeed7"
+    }
+  },
+  "Greater Essence of Ice": {
+    "name": "Greater Essence of Ice",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedColdDamage7",
+      "Crossbow": "LocalAddedColdDamage7",
+      "Dagger": "LocalAddedColdDamage7",
+      "Flail": "LocalAddedColdDamage7",
+      "One Hand Axe": "LocalAddedColdDamage7",
+      "One Hand Mace": "LocalAddedColdDamage7",
+      "One Hand Sword": "LocalAddedColdDamage7",
+      "Spear": "LocalAddedColdDamage7",
+      "Talisman": "LocalAddedColdDamageTwoHand7",
+      "Two Hand Axe": "LocalAddedColdDamageTwoHand7",
+      "Two Hand Mace": "LocalAddedColdDamageTwoHand7",
+      "Two Hand Sword": "LocalAddedColdDamageTwoHand7",
+      "Warstaff": "LocalAddedColdDamageTwoHand7"
+    }
+  },
+  "Greater Essence of Insulation": {
+    "name": "Greater Essence of Insulation",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "FireResist6",
+      "Belt": "FireResist6",
+      "Body Armour": "FireResist6",
+      "Boots": "FireResist6",
+      "Focus": "FireResist6",
+      "Gloves": "FireResist6",
+      "Helmet": "FireResist6",
+      "Ring": "FireResist6",
+      "Shield": "FireResist6"
+    }
+  },
+  "Greater Essence of Opulence": {
+    "name": "Greater Essence of Opulence",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "ItemFoundRarityIncrease3",
+      "Boots": "ItemFoundRarityIncrease3",
+      "Gloves": "ItemFoundRarityIncrease3",
+      "Helmet": "ItemFoundRarityIncrease3",
+      "Ring": "ItemFoundRarityIncrease3"
+    }
+  },
+  "Greater Essence of Ruin": {
+    "name": "Greater Essence of Ruin",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "ChaosResist4",
+      "Belt": "ChaosResist4",
+      "Body Armour": "ChaosResist4",
+      "Boots": "ChaosResist4",
+      "Focus": "ChaosResist4",
+      "Gloves": "ChaosResist4",
+      "Helmet": "ChaosResist4",
+      "Ring": "ChaosResist4",
+      "Shield": "ChaosResist4"
+    }
+  },
+  "Greater Essence of Seeking": {
+    "name": "Greater Essence of Seeking",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalCriticalStrikeChance4",
+      "Crossbow": "LocalCriticalStrikeChance4",
+      "Dagger": "LocalCriticalStrikeChance4",
+      "Flail": "LocalCriticalStrikeChance4",
+      "Focus": "SpellCriticalStrikeChance4",
+      "One Hand Axe": "LocalCriticalStrikeChance4",
+      "One Hand Mace": "LocalCriticalStrikeChance4",
+      "One Hand Sword": "LocalCriticalStrikeChance4",
+      "Spear": "LocalCriticalStrikeChance4",
+      "Staff": "SpellCriticalStrikeChanceTwoHand4",
+      "Talisman": "LocalCriticalStrikeChance4",
+      "Two Hand Axe": "LocalCriticalStrikeChance4",
+      "Two Hand Mace": "LocalCriticalStrikeChance4",
+      "Two Hand Sword": "LocalCriticalStrikeChance4",
+      "Wand": "SpellCriticalStrikeChance4",
+      "Warstaff": "LocalCriticalStrikeChance4"
+    }
+  },
+  "Greater Essence of Sorcery": {
+    "name": "Greater Essence of Sorcery",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Focus": "SpellDamageOnWeapon6",
+      "Staff": "SpellDamageOnTwoHandWeapon6",
+      "Wand": "SpellDamageOnWeapon6"
+    }
+  },
+  "Greater Essence of Thawing": {
+    "name": "Greater Essence of Thawing",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "ColdResist6",
+      "Belt": "ColdResist6",
+      "Body Armour": "ColdResist6",
+      "Boots": "ColdResist6",
+      "Focus": "ColdResist6",
+      "Gloves": "ColdResist6",
+      "Helmet": "ColdResist6",
+      "Ring": "ColdResist6",
+      "Shield": "ColdResist6"
+    }
+  },
+  "Greater Essence of the Body": {
+    "name": "Greater Essence of the Body",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "IncreasedLife7",
+      "Belt": "IncreasedLife8",
+      "Body Armour": "IncreasedLife8",
+      "Boots": "IncreasedLife7",
+      "Gloves": "IncreasedLife7",
+      "Helmet": "IncreasedLife8",
+      "Shield": "IncreasedLife8"
+    }
+  },
+  "Greater Essence of the Infinite": {
+    "name": "Greater Essence of the Infinite",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "Strength6",
+      "Belt": "Strength6",
+      "Body Armour": "Strength6",
+      "Boots": "Strength6",
+      "Bow": "Dexterity6",
+      "Crossbow": "Strength6",
+      "Dagger": "Dexterity6",
+      "Flail": "Strength6",
+      "Focus": "Intelligence6",
+      "Gloves": "Strength6",
+      "Helmet": "Strength6",
+      "One Hand Axe": "Strength6",
+      "One Hand Mace": "Strength6",
+      "One Hand Sword": "Strength6",
+      "Quiver": "Dexterity6",
+      "Ring": "Strength6",
+      "Sceptre": "Strength6",
+      "Shield": "Strength6",
+      "Spear": "Strength6",
+      "Staff": "Intelligence6",
+      "Talisman": "Strength6",
+      "Two Hand Axe": "Strength6",
+      "Two Hand Mace": "Strength6",
+      "Two Hand Sword": "Strength6",
+      "Wand": "Intelligence6",
+      "Warstaff": "Dexterity6"
+    }
+  },
+  "Greater Essence of the Mind": {
+    "name": "Greater Essence of the Mind",
+    "tier": 3,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "IncreasedMana8",
+      "Belt": "IncreasedMana7",
+      "Boots": "IncreasedMana7",
+      "Gloves": "IncreasedMana7",
+      "Helmet": "IncreasedMana7",
+      "Ring": "IncreasedMana8"
+    }
+  },
+  "Lesser Essence of Abrasion": {
+    "name": "Lesser Essence of Abrasion",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedPhysicalDamage2",
+      "Crossbow": "LocalAddedPhysicalDamage2",
+      "Dagger": "LocalAddedPhysicalDamage2",
+      "Flail": "LocalAddedPhysicalDamage2",
+      "One Hand Axe": "LocalAddedPhysicalDamage2",
+      "One Hand Mace": "LocalAddedPhysicalDamage2",
+      "One Hand Sword": "LocalAddedPhysicalDamage2",
+      "Spear": "LocalAddedPhysicalDamage2",
+      "Talisman": "LocalAddedPhysicalDamageTwoHand2",
+      "Two Hand Axe": "LocalAddedPhysicalDamageTwoHand2",
+      "Two Hand Mace": "LocalAddedPhysicalDamageTwoHand2",
+      "Two Hand Sword": "LocalAddedPhysicalDamageTwoHand2",
+      "Warstaff": "LocalAddedPhysicalDamageTwoHand2"
+    }
+  },
+  "Lesser Essence of Alacrity": {
+    "name": "Lesser Essence of Alacrity",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Focus": "IncreasedCastSpeed2",
+      "Staff": "IncreasedCastSpeedTwoHand2",
+      "Wand": "IncreasedCastSpeed2"
+    }
+  },
+  "Lesser Essence of Battle": {
+    "name": "Lesser Essence of Battle",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalIncreasedAccuracy3",
+      "Crossbow": "LocalIncreasedAccuracy3",
+      "Dagger": "LocalIncreasedAccuracy3",
+      "Flail": "LocalIncreasedAccuracy3",
+      "One Hand Axe": "LocalIncreasedAccuracy3",
+      "One Hand Mace": "LocalIncreasedAccuracy3",
+      "One Hand Sword": "LocalIncreasedAccuracy3",
+      "Spear": "LocalIncreasedAccuracy3",
+      "Talisman": "LocalIncreasedAccuracy3",
+      "Two Hand Axe": "LocalIncreasedAccuracy3",
+      "Two Hand Mace": "LocalIncreasedAccuracy3",
+      "Two Hand Sword": "LocalIncreasedAccuracy3",
+      "Warstaff": "LocalIncreasedAccuracy3"
+    }
+  },
+  "Lesser Essence of Command": {
+    "name": "Lesser Essence of Command",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Sceptre": "NearbyAlliesAllDamage2"
+    }
+  },
+  "Lesser Essence of Electricity": {
+    "name": "Lesser Essence of Electricity",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedLightningDamage2",
+      "Crossbow": "LocalAddedLightningDamage2",
+      "Dagger": "LocalAddedLightningDamage2",
+      "Flail": "LocalAddedLightningDamage2",
+      "One Hand Axe": "LocalAddedLightningDamage2",
+      "One Hand Mace": "LocalAddedLightningDamage2",
+      "One Hand Sword": "LocalAddedLightningDamage2",
+      "Spear": "LocalAddedLightningDamage2",
+      "Talisman": "LocalAddedLightningDamageTwoHand2",
+      "Two Hand Axe": "LocalAddedLightningDamageTwoHand2",
+      "Two Hand Mace": "LocalAddedLightningDamageTwoHand2",
+      "Two Hand Sword": "LocalAddedLightningDamageTwoHand2",
+      "Warstaff": "LocalAddedLightningDamageTwoHand2"
+    }
+  },
+  "Lesser Essence of Enhancement": {
+    "name": "Lesser Essence of Enhancement",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Body Armour": "LocalIncreasedArmourAndEnergyShield2",
+      "Boots": "LocalIncreasedArmourAndEnergyShield2",
+      "Focus": "LocalIncreasedEnergyShieldPercent2",
+      "Gloves": "LocalIncreasedArmourAndEnergyShield2",
+      "Helmet": "LocalIncreasedArmourAndEnergyShield2",
+      "Shield": "LocalIncreasedArmourAndEnergyShield2"
+    }
+  },
+  "Lesser Essence of Flames": {
+    "name": "Lesser Essence of Flames",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedFireDamage2",
+      "Crossbow": "LocalAddedFireDamage2",
+      "Dagger": "LocalAddedFireDamage2",
+      "Flail": "LocalAddedFireDamage2",
+      "One Hand Axe": "LocalAddedFireDamage2",
+      "One Hand Mace": "LocalAddedFireDamage2",
+      "One Hand Sword": "LocalAddedFireDamage2",
+      "Spear": "LocalAddedFireDamage2",
+      "Talisman": "LocalAddedFireDamageTwoHand2",
+      "Two Hand Axe": "LocalAddedFireDamageTwoHand2",
+      "Two Hand Mace": "LocalAddedFireDamageTwoHand2",
+      "Two Hand Sword": "LocalAddedFireDamageTwoHand2",
+      "Warstaff": "LocalAddedFireDamageTwoHand2"
+    }
+  },
+  "Lesser Essence of Grounding": {
+    "name": "Lesser Essence of Grounding",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "LightningResist2",
+      "Belt": "LightningResist2",
+      "Body Armour": "LightningResist2",
+      "Boots": "LightningResist2",
+      "Focus": "LightningResist2",
+      "Gloves": "LightningResist2",
+      "Helmet": "LightningResist2",
+      "Ring": "LightningResist2",
+      "Shield": "LightningResist2"
+    }
+  },
+  "Lesser Essence of Haste": {
+    "name": "Lesser Essence of Haste",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalIncreasedAttackSpeed2",
+      "Crossbow": "LocalIncreasedAttackSpeed2",
+      "Dagger": "LocalIncreasedAttackSpeed3",
+      "Flail": "LocalIncreasedAttackSpeed3",
+      "One Hand Axe": "LocalIncreasedAttackSpeed3",
+      "One Hand Mace": "LocalIncreasedAttackSpeed3",
+      "One Hand Sword": "LocalIncreasedAttackSpeed3",
+      "Spear": "LocalIncreasedAttackSpeed3",
+      "Talisman": "LocalIncreasedAttackSpeed3",
+      "Two Hand Axe": "LocalIncreasedAttackSpeed3",
+      "Two Hand Mace": "LocalIncreasedAttackSpeed3",
+      "Two Hand Sword": "LocalIncreasedAttackSpeed3",
+      "Warstaff": "LocalIncreasedAttackSpeed3"
+    }
+  },
+  "Lesser Essence of Ice": {
+    "name": "Lesser Essence of Ice",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalAddedColdDamage2",
+      "Crossbow": "LocalAddedColdDamage2",
+      "Dagger": "LocalAddedColdDamage2",
+      "Flail": "LocalAddedColdDamage2",
+      "One Hand Axe": "LocalAddedColdDamage2",
+      "One Hand Mace": "LocalAddedColdDamage2",
+      "One Hand Sword": "LocalAddedColdDamage2",
+      "Spear": "LocalAddedColdDamage2",
+      "Talisman": "LocalAddedColdDamageTwoHand2",
+      "Two Hand Axe": "LocalAddedColdDamageTwoHand2",
+      "Two Hand Mace": "LocalAddedColdDamageTwoHand2",
+      "Two Hand Sword": "LocalAddedColdDamageTwoHand2",
+      "Warstaff": "LocalAddedColdDamageTwoHand2"
+    }
+  },
+  "Lesser Essence of Insulation": {
+    "name": "Lesser Essence of Insulation",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "FireResist2",
+      "Belt": "FireResist2",
+      "Body Armour": "FireResist2",
+      "Boots": "FireResist2",
+      "Focus": "FireResist2",
+      "Gloves": "FireResist2",
+      "Helmet": "FireResist2",
+      "Ring": "FireResist2",
+      "Shield": "FireResist2"
+    }
+  },
+  "Lesser Essence of Opulence": {
+    "name": "Lesser Essence of Opulence",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "ItemFoundRarityIncrease1",
+      "Boots": "ItemFoundRarityIncrease1",
+      "Gloves": "ItemFoundRarityIncrease1",
+      "Helmet": "ItemFoundRarityIncrease1",
+      "Ring": "ItemFoundRarityIncrease1"
+    }
+  },
+  "Lesser Essence of Ruin": {
+    "name": "Lesser Essence of Ruin",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "ChaosResist1",
+      "Belt": "ChaosResist1",
+      "Body Armour": "ChaosResist1",
+      "Boots": "ChaosResist1",
+      "Focus": "ChaosResist1",
+      "Gloves": "ChaosResist1",
+      "Helmet": "ChaosResist1",
+      "Ring": "ChaosResist1",
+      "Shield": "ChaosResist1"
+    }
+  },
+  "Lesser Essence of Seeking": {
+    "name": "Lesser Essence of Seeking",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Bow": "LocalCriticalStrikeChance2",
+      "Crossbow": "LocalCriticalStrikeChance2",
+      "Dagger": "LocalCriticalStrikeChance2",
+      "Flail": "LocalCriticalStrikeChance2",
+      "Focus": "SpellCriticalStrikeChance2",
+      "One Hand Axe": "LocalCriticalStrikeChance2",
+      "One Hand Mace": "LocalCriticalStrikeChance2",
+      "One Hand Sword": "LocalCriticalStrikeChance2",
+      "Spear": "LocalCriticalStrikeChance2",
+      "Staff": "SpellCriticalStrikeChanceTwoHand2",
+      "Talisman": "LocalCriticalStrikeChance2",
+      "Two Hand Axe": "LocalCriticalStrikeChance2",
+      "Two Hand Mace": "LocalCriticalStrikeChance2",
+      "Two Hand Sword": "LocalCriticalStrikeChance2",
+      "Wand": "SpellCriticalStrikeChance2",
+      "Warstaff": "LocalCriticalStrikeChance2"
+    }
+  },
+  "Lesser Essence of Sorcery": {
+    "name": "Lesser Essence of Sorcery",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Focus": "SpellDamageOnWeapon2",
+      "Staff": "SpellDamageOnTwoHandWeapon2",
+      "Wand": "SpellDamageOnWeapon2"
+    }
+  },
+  "Lesser Essence of Thawing": {
+    "name": "Lesser Essence of Thawing",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "ColdResist2",
+      "Belt": "ColdResist2",
+      "Body Armour": "ColdResist2",
+      "Boots": "ColdResist2",
+      "Focus": "ColdResist2",
+      "Gloves": "ColdResist2",
+      "Helmet": "ColdResist2",
+      "Ring": "ColdResist2",
+      "Shield": "ColdResist2"
+    }
+  },
+  "Lesser Essence of the Body": {
+    "name": "Lesser Essence of the Body",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "IncreasedLife2",
+      "Belt": "IncreasedLife3",
+      "Body Armour": "IncreasedLife3",
+      "Boots": "IncreasedLife3",
+      "Focus": "IncreasedLife3",
+      "Gloves": "IncreasedLife3",
+      "Helmet": "IncreasedLife3",
+      "Ring": "IncreasedLife2",
+      "Shield": "IncreasedLife3"
+    }
+  },
+  "Lesser Essence of the Infinite": {
+    "name": "Lesser Essence of the Infinite",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "Strength2",
+      "Belt": "Strength2",
+      "Body Armour": "Strength2",
+      "Boots": "Strength2",
+      "Bow": "Dexterity2",
+      "Crossbow": "Strength2",
+      "Dagger": "Dexterity2",
+      "Flail": "Strength2",
+      "Focus": "Intelligence2",
+      "Gloves": "Strength2",
+      "Helmet": "Strength2",
+      "One Hand Axe": "Strength2",
+      "One Hand Mace": "Strength2",
+      "One Hand Sword": "Strength2",
+      "Quiver": "Dexterity2",
+      "Ring": "Strength2",
+      "Sceptre": "Strength2",
+      "Shield": "Strength2",
+      "Spear": "Strength2",
+      "Staff": "Intelligence2",
+      "Talisman": "Strength2",
+      "Two Hand Axe": "Strength2",
+      "Two Hand Mace": "Strength2",
+      "Two Hand Sword": "Strength2",
+      "Wand": "Intelligence2",
+      "Warstaff": "Dexterity2"
+    }
+  },
+  "Lesser Essence of the Mind": {
+    "name": "Lesser Essence of the Mind",
+    "tier": 1,
+    "behavior": "poe2_magic_upgrade",
+    "mods": {
+      "Amulet": "IncreasedMana3",
+      "Belt": "IncreasedMana3",
+      "Boots": "IncreasedMana3",
+      "Gloves": "IncreasedMana3",
+      "Helmet": "IncreasedMana3",
+      "Ring": "IncreasedMana3"
+    }
+  },
+  "Mystic Alloy": {
+    "name": "Mystic Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Boots": "AlloySpiritOnBoots1",
+      "Gloves": "AlloyAttackAreaOfEffect1",
+      "Helmet": "AlloySpellAreaOfEffect1",
+      "Quiver": "AlloyChanceToChain1",
+      "Sceptre": "AlloyMaximumElementalInfusions1",
+      "Staff": "AlloyMaximumElementalInfusions1",
+      "Wand": "AlloyMaximumElementalInfusions1"
+    }
+  },
+  "Perfect Essence of Abrasion": {
+    "name": "Perfect Essence of Abrasion",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Bow": "EssenceDamageasExtraPhysical1",
+      "Crossbow": "EssenceDamageasExtraPhysical2H",
+      "Dagger": "EssenceDamageasExtraPhysical1",
+      "Flail": "EssenceDamageasExtraPhysical1",
+      "One Hand Axe": "EssenceDamageasExtraPhysical1",
+      "One Hand Mace": "EssenceDamageasExtraPhysical1",
+      "One Hand Sword": "EssenceDamageasExtraPhysical1",
+      "Spear": "EssenceDamageasExtraPhysical1",
+      "Talisman": "EssenceDamageasExtraPhysical2H",
+      "Trap": "OverlayEssencePerfectFlatPhys",
+      "TrapTool": "OverlayEssencePerfectFlatPhys",
+      "Two Hand Axe": "EssenceDamageasExtraPhysical2H",
+      "Two Hand Mace": "EssenceDamageasExtraPhysical2H",
+      "Two Hand Sword": "EssenceDamageasExtraPhysical2H",
+      "Warstaff": "EssenceDamageasExtraPhysical2H"
+    }
+  },
+  "Perfect Essence of Alacrity": {
+    "name": "Perfect Essence of Alacrity",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Focus": "EssenceManaCostReduction",
+      "Staff": "EssenceManaCostReduction2H",
+      "Wand": "EssenceManaCostReduction"
+    }
+  },
+  "Perfect Essence of Battle": {
+    "name": "Perfect Essence of Battle",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Bow": "EssenceAttackSkillLevel1H1",
+      "Crossbow": "EssenceAttackSkillLevel2H1",
+      "Dagger": "EssenceAttackSkillLevel1H1",
+      "Flail": "EssenceAttackSkillLevel1H1",
+      "One Hand Axe": "EssenceAttackSkillLevel1H1",
+      "One Hand Mace": "EssenceAttackSkillLevel1H1",
+      "One Hand Sword": "EssenceAttackSkillLevel1H1",
+      "Spear": "EssenceAttackSkillLevel1H1",
+      "Talisman": "EssenceAttackSkillLevel2H1",
+      "Trap": "OverlayEssencePerfectBattle",
+      "TrapTool": "OverlayEssencePerfectBattle",
+      "Two Hand Axe": "EssenceAttackSkillLevel2H1",
+      "Two Hand Mace": "EssenceAttackSkillLevel2H1",
+      "Two Hand Sword": "EssenceAttackSkillLevel2H1",
+      "Warstaff": "EssenceAttackSkillLevel2H1"
+    }
+  },
+  "Perfect Essence of Command": {
+    "name": "Perfect Essence of Command",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Sceptre": "EssenceAuraEffect1"
+    }
+  },
+  "Perfect Essence of Electricity": {
+    "name": "Perfect Essence of Electricity",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Bow": "EssenceDamageasExtraLightning1",
+      "Crossbow": "EssenceDamageasExtraLightning2H",
+      "Dagger": "EssenceDamageasExtraLightning1",
+      "Flail": "EssenceDamageasExtraLightning1",
+      "One Hand Axe": "EssenceDamageasExtraLightning1",
+      "One Hand Mace": "EssenceDamageasExtraLightning1",
+      "One Hand Sword": "EssenceDamageasExtraLightning1",
+      "Spear": "EssenceDamageasExtraLightning1",
+      "Talisman": "EssenceDamageasExtraLightning2H",
+      "Two Hand Axe": "EssenceDamageasExtraLightning2H",
+      "Two Hand Mace": "EssenceDamageasExtraLightning2H",
+      "Two Hand Sword": "EssenceDamageasExtraLightning2H",
+      "Warstaff": "EssenceDamageasExtraLightning2H"
+    }
+  },
+  "Perfect Essence of Enhancement": {
+    "name": "Perfect Essence of Enhancement",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Amulet": "EssenceGlobalDefences1"
+    }
+  },
+  "Perfect Essence of Flames": {
+    "name": "Perfect Essence of Flames",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Bow": "EssenceDamageasExtraFire1",
+      "Crossbow": "EssenceDamageasExtraFire2H",
+      "Dagger": "EssenceDamageasExtraFire1",
+      "Flail": "EssenceDamageasExtraFire1",
+      "One Hand Axe": "EssenceDamageasExtraFire1",
+      "One Hand Mace": "EssenceDamageasExtraFire1",
+      "One Hand Sword": "EssenceDamageasExtraFire1",
+      "Spear": "EssenceDamageasExtraFire1",
+      "Talisman": "EssenceDamageasExtraFire2H",
+      "Two Hand Axe": "EssenceDamageasExtraFire2H",
+      "Two Hand Mace": "EssenceDamageasExtraFire2H",
+      "Two Hand Sword": "EssenceDamageasExtraFire2H",
+      "Warstaff": "EssenceDamageasExtraFire2H"
+    }
+  },
+  "Perfect Essence of Grounding": {
+    "name": "Perfect Essence of Grounding",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Gloves": "EssenceLightningRecoupLife1"
+    }
+  },
+  "Perfect Essence of Haste": {
+    "name": "Perfect Essence of Haste",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Bow": "EssenceOnslaughtonKill1",
+      "Crossbow": "EssenceOnslaughtonKill1",
+      "Dagger": "EssenceOnslaughtonKill1",
+      "Flail": "EssenceOnslaughtonKill1",
+      "One Hand Axe": "EssenceOnslaughtonKill1",
+      "One Hand Mace": "EssenceOnslaughtonKill1",
+      "One Hand Sword": "EssenceOnslaughtonKill1",
+      "Spear": "EssenceOnslaughtonKill1",
+      "Talisman": "EssenceOnslaughtonKill1",
+      "Trap": "OverlayEssencePerfectAttackSpeed",
+      "TrapTool": "OverlayEssencePerfectAttackSpeed",
+      "Two Hand Axe": "EssenceOnslaughtonKill1",
+      "Two Hand Mace": "EssenceOnslaughtonKill1",
+      "Two Hand Sword": "EssenceOnslaughtonKill1",
+      "Warstaff": "EssenceOnslaughtonKill1"
+    }
+  },
+  "Perfect Essence of Ice": {
+    "name": "Perfect Essence of Ice",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Bow": "EssenceDamageasExtraCold1",
+      "Crossbow": "EssenceDamageasExtraCold2H",
+      "Dagger": "EssenceDamageasExtraCold1",
+      "Flail": "EssenceDamageasExtraCold1",
+      "One Hand Axe": "EssenceDamageasExtraCold1",
+      "One Hand Mace": "EssenceDamageasExtraCold1",
+      "One Hand Sword": "EssenceDamageasExtraCold1",
+      "Spear": "EssenceDamageasExtraCold1",
+      "Talisman": "EssenceDamageasExtraCold2H",
+      "Two Hand Axe": "EssenceDamageasExtraCold2H",
+      "Two Hand Mace": "EssenceDamageasExtraCold2H",
+      "Two Hand Sword": "EssenceDamageasExtraCold2H",
+      "Warstaff": "EssenceDamageasExtraCold2H"
+    }
+  },
+  "Perfect Essence of Insulation": {
+    "name": "Perfect Essence of Insulation",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Belt": "EssenceFireRecoupLife1"
+    }
+  },
+  "Perfect Essence of Opulence": {
+    "name": "Perfect Essence of Opulence",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Gloves": "EssenceGoldDropped1"
+    }
+  },
+  "Perfect Essence of Ruin": {
+    "name": "Perfect Essence of Ruin",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Body Armour": "EssencePhysicalDamageTakenAsChaos1"
+    }
+  },
+  "Perfect Essence of Seeking": {
+    "name": "Perfect Essence of Seeking",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Body Armour": "EssenceReducedCriticalDamageAgainstYou1"
+    }
+  },
+  "Perfect Essence of Sorcery": {
+    "name": "Perfect Essence of Sorcery",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Staff": "EssenceSpellSkillLevel2H1",
+      "Wand": "EssenceSpellSkillLevel1H1"
+    }
+  },
+  "Perfect Essence of Thawing": {
+    "name": "Perfect Essence of Thawing",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Helmet": "EssenceColdRecoupLife1"
+    }
+  },
+  "Perfect Essence of the Body": {
+    "name": "Perfect Essence of the Body",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Body Armour": "EssenceIncreasedLifePercent1"
+    }
+  },
+  "Perfect Essence of the Infinite": {
+    "name": "Perfect Essence of the Infinite",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Amulet": "EssencePercentDexterity1"
+    }
+  },
+  "Perfect Essence of the Mind": {
+    "name": "Perfect Essence of the Mind",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Ring": "EssenceIncreasedManaPercent1"
+    }
+  },
+  "Prismatic Alloy": {
+    "name": "Prismatic Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Bow": "AlloyAilmentMagnitude1",
+      "Crossbow": "AlloyAilmentMagnitude1",
+      "Dagger": "AlloyAilmentMagnitude1",
+      "Flail": "AlloyAilmentMagnitude1",
+      "Focus": "AlloyExposureEffect1",
+      "Gloves": "AlloyElementalPenetration1",
+      "One Hand Axe": "AlloyAilmentMagnitude1",
+      "One Hand Mace": "AlloyAilmentMagnitude1",
+      "One Hand Sword": "AlloyAilmentMagnitude1",
+      "Sceptre": "AlloyMinionDamagingAilmentMagnitude1",
+      "Spear": "AlloyAilmentMagnitude1",
+      "Staff": "AlloyExposureEffect1",
+      "Talisman": "AlloyAilmentMagnitude1",
+      "Two Hand Axe": "AlloyAilmentMagnitude1",
+      "Two Hand Mace": "AlloyAilmentMagnitude1",
+      "Two Hand Sword": "AlloyAilmentMagnitude1",
+      "Wand": "AlloyExposureEffect1",
+      "Warstaff": "AlloyAilmentMagnitude1"
+    }
+  },
+  "Protective Alloy": {
+    "name": "Protective Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Belt": "AlloyRecoverRunicWardOnCharmUse1",
+      "Bow": "AlloyMaximumRunicWardWeapon1",
+      "Crossbow": "AlloyMaximumRunicWardWeapon1",
+      "Dagger": "AlloyMaximumRunicWardWeapon1",
+      "Flail": "AlloyMaximumRunicWardWeapon1",
+      "One Hand Axe": "AlloyMaximumRunicWardWeapon1",
+      "One Hand Mace": "AlloyMaximumRunicWardWeapon1",
+      "One Hand Sword": "AlloyMaximumRunicWardWeapon1",
+      "Sceptre": "AlloyMaximumRunicWardWeapon1",
+      "Shield": "AlloyRunicWardOnBlock1",
+      "Spear": "AlloyMaximumRunicWardWeapon1",
+      "Staff": "AlloyMaximumRunicWardWeapon1",
+      "Talisman": "AlloyMaximumRunicWardWeapon1",
+      "Two Hand Axe": "AlloyMaximumRunicWardWeapon1",
+      "Two Hand Mace": "AlloyMaximumRunicWardWeapon1",
+      "Two Hand Sword": "AlloyMaximumRunicWardWeapon1",
+      "Wand": "AlloyMaximumRunicWardWeapon1",
+      "Warstaff": "AlloyMaximumRunicWardWeapon1"
+    }
+  },
+  "Runic Alloy": {
+    "name": "Runic Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Amulet": "AlloyMaximumRunicWardPercent1",
+      "Belt": "AlloyRunicWardRechargeRate1",
+      "Ring": "AlloyMaximumRunicWard1"
+    }
+  },
+  "Sovereign Alloy": {
+    "name": "Sovereign Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Amulet": "AlloyEffectOfResistanceMods1",
+      "Belt": "AlloyEffectOfResistanceMods1",
+      "Body Armour": "AlloyLocalWardIncreasePercent1",
+      "Boots": "AlloyLocalWardIncreasePercent1",
+      "Bow": "AlloyEffectOfSocketedAugments1",
+      "Crossbow": "AlloyEffectOfSocketedAugments1",
+      "Dagger": "AlloyEffectOfSocketedAugments1",
+      "Flail": "AlloyEffectOfSocketedAugments1",
+      "Focus": "AlloyLocalWardIncreasePercent1",
+      "Gloves": "AlloyLocalWardIncreasePercent1",
+      "Helmet": "AlloyLocalWardIncreasePercent1",
+      "One Hand Axe": "AlloyEffectOfSocketedAugments1",
+      "One Hand Mace": "AlloyEffectOfSocketedAugments1",
+      "One Hand Sword": "AlloyEffectOfSocketedAugments1",
+      "Ring": "AlloyEffectOfResistanceMods1",
+      "Sceptre": "AlloyEffectOfSocketedAugments1",
+      "Shield": "AlloyLocalWardIncreasePercent1",
+      "Spear": "AlloyEffectOfSocketedAugments1",
+      "Staff": "AlloyEffectOfSocketedAugments1",
+      "Talisman": "AlloyEffectOfSocketedAugments1",
+      "Two Hand Axe": "AlloyEffectOfSocketedAugments1",
+      "Two Hand Mace": "AlloyEffectOfSocketedAugments1",
+      "Two Hand Sword": "AlloyEffectOfSocketedAugments1",
+      "Wand": "AlloyEffectOfSocketedAugments1",
+      "Warstaff": "AlloyEffectOfSocketedAugments1"
+    }
+  },
+  "Swift Alloy": {
+    "name": "Swift Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Belt": "AlloyFlaskChargesPerSecond1",
+      "Focus": "AlloyTotemPlacementSpeed1",
+      "Gloves": "AlloyCastSpeedGloves1",
+      "Ring": "AlloyAttackSpeedRing1",
+      "Shield": "AlloyTotemPlacementSpeed1"
+    }
+  },
+  "The Runebinder's Alloy": {
+    "name": "The Runebinder's Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Bow": "AlloyMarkEffect",
+      "Crossbow": "AlloyBallistaLimit1",
+      "Sceptre": "AlloyPuppeteerStacks1",
+      "Staff": "AlloyNaturesArchon1",
+      "Wand": "AlloyElementalSkillLimit1"
+    }
+  },
+  "The Runefather's Alloy": {
+    "name": "The Runefather's Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "One Hand Mace": "AlloyRetainGlory1",
+      "Spear": "AlloyMeleeStrikeRange1",
+      "Talisman": "AlloyLightningDamageIgnites1",
+      "Two Hand Mace": "AlloyRetainGlory1",
+      "Warstaff": "AlloyBellLimit1"
+    }
+  },
+  "Transcendent Alloy": {
+    "name": "Transcendent Alloy",
+    "tier": 4,
+    "behavior": "poe2_perfect_swap",
+    "mods": {
+      "Bow": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Crossbow": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Dagger": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Flail": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Focus": "AlloyCastSpeedDamageAsExtraColdHybrid1",
+      "One Hand Axe": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "One Hand Mace": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "One Hand Sword": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Spear": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Staff": "AlloyCastSpeedDamageAsExtraColdHybrid1",
+      "Talisman": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Two Hand Axe": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Two Hand Mace": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Two Hand Sword": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1",
+      "Wand": "AlloyCastSpeedDamageAsExtraColdHybrid1",
+      "Warstaff": "AlloyAttributeIncreasedLocalPhysicalDamageHybrid1"
     }
   }
 }

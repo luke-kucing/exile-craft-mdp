@@ -95,6 +95,8 @@ fn semantic_stat_score(clean_lower: &str, m: &ModDef, nums: &[i64]) -> Option<i3
         (&["strength", "str"], &["requirements", "companion"], &["to strength"], &[]),
         (&["dexterity", "dex"], &["requirements", "companion"], &["to dexterity"], &[]),
         (&["impale", "bloodforgedimpaleextract"], &[], &["impale"], &[]),
+        (&["essenceabyss", "essence_abyss_guaranteed_pick"], &[], &["mark of the abyssal lord"], &[]),
+        (&["localmaximumquality", "local_maximum_quality"], &[], &["maximum quality"], &[]),
         // --- PoE2 Precursor Tablet Prefixes ---
         (&["mapmonstereffectiveness", "map_monster_potency"], &["breach", "abyss"], &["monster effectiveness"], &["breach", "abyss"]),
         (&["mapdroppeditemrarityincrease", "map_item_drop_rarity"], &["boss", "monolith", "exile", "torment"], &["increased rarity of items found in your maps"], &["boss"]),

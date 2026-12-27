@@ -847,9 +847,9 @@ fn apply_concrete_action<R: Rng>(
         return true;
     }
 
-    // 8. Fracturing Orb (total_mods >= 4, picks strictly among non-desecrated mods)
+    // 8. Fracturing Orb (PoE2 1.0.0 requires >= 4 FRACTURABLE modifiers — Desecrated mods do not count!)
     if name == "Fracturing Orb" {
-        if item.mods.len() >= 4 && !item.mods.iter().any(|m| m.fractured) {
+        if !item.mods.iter().any(|m| m.fractured) {
             let elig: Vec<usize> = item
                 .mods
                 .iter()
@@ -857,7 +857,8 @@ fn apply_concrete_action<R: Rng>(
                 .filter(|(_, m)| spec.game == GameMode::Poe1 || !m.desecrated)
                 .map(|(i, _)| i)
                 .collect();
-            if !elig.is_empty() {
+            let min_req = if spec.game == GameMode::Poe2 { 4 } else { 4 };
+            if elig.len() >= min_req {
                 let pick = elig[rng.gen_range(0..elig.len())];
                 item.mods[pick].fractured = true;
             }

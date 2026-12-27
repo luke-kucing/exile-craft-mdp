@@ -609,17 +609,52 @@ impl ModPool {
         track_whittling: bool,
         track_homogenising: bool,
     ) -> Vec<(f64, Vec<RollOutcome>)> {
+        self.reveal_3_distribution_filtered(
+            state,
+            side,
+            orb_floor,
+            None,
+            track_whittling,
+            track_homogenising,
+        )
+    }
+
+    /// 3-of-N without-replacement reveal draws with optional Lich pool filter
+    /// (`Some("amanamu")` for Omen of the Liege, `Some("kurgal")` for Blackblooded,
+    /// `Some("ulaman")` for Sovereign).
+    pub fn reveal_3_distribution_filtered(
+        &self,
+        state: &CraftState,
+        side: AffixSide,
+        orb_floor: u32,
+        lich_filter: Option<&str>,
+        track_whittling: bool,
+        track_homogenising: bool,
+    ) -> Vec<(f64, Vec<RollOutcome>)> {
         let mut seen_groups: HashSet<&str> = HashSet::new();
         let mut source_fams: Vec<&ModFamily> = Vec::new();
-        for f in &self.regular_families {
-            if f.side == side {
-                seen_groups.insert(f.group.as_str());
-                source_fams.push(f);
+        if let Some(lich) = lich_filter {
+            for f in &self.desecrated_families {
+                if f.side == side
+                    && f.mods
+                        .iter()
+                        .any(|m| m.id.to_ascii_lowercase().contains(lich))
+                    && seen_groups.insert(f.group.as_str())
+                {
+                    source_fams.push(f);
+                }
             }
-        }
-        for f in &self.desecrated_families {
-            if f.side == side && seen_groups.insert(f.group.as_str()) {
-                source_fams.push(f);
+        } else {
+            for f in &self.regular_families {
+                if f.side == side {
+                    seen_groups.insert(f.group.as_str());
+                    source_fams.push(f);
+                }
+            }
+            for f in &self.desecrated_families {
+                if f.side == side && seen_groups.insert(f.group.as_str()) {
+                    source_fams.push(f);
+                }
             }
         }
 
