@@ -177,6 +177,10 @@ export function App() {
             presets={presets}
             activePresetId={activePresetId}
             onSelectPreset={handleSelectPreset}
+            onOpenInPlanner={(presetId) => {
+              setPlannerPresetId(presetId);
+              setTab("planner");
+            }}
             customSpec={customSpec}
             prices={prices}
             clipboardWatch={overlayStatus?.watching_clipboard ?? false}
@@ -189,7 +193,8 @@ export function App() {
             presets={presets}
             bases={bases}
             prices={prices}
-            initialPresetId={plannerPresetId}
+            initialPresetId={plannerPresetId ?? activePresetId}
+            onSelectPreset={handleSelectPreset}
             onSendToCompanion={(title, spec, repoeDir) => {
               setCustomSpec({ title, spec, repoe_dir: repoeDir });
               setTab("companion");

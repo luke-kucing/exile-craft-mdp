@@ -59,6 +59,7 @@ interface Props {
   bases: BaseItemCatalogEntry[];
   prices: PriceSnapshot | null;
   initialPresetId?: string;
+  onSelectPreset?: (id: string) => void;
   onSendToCompanion: (title: string, spec: CraftSpec, repoeDir?: string) => void;
 }
 
@@ -67,8 +68,10 @@ export function VisualPlannerTab({
   bases,
   prices,
   initialPresetId,
+  onSelectPreset,
   onSendToCompanion,
 }: Props) {
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [spec, setSpec] = useState<CraftSpec | null>(null);
   const [repoeDir, setRepoeDir] = useState<string | undefined>(undefined);
   const [craftTitle, setCraftTitle] = useState("Custom PoE2 Craft");
@@ -76,7 +79,7 @@ export function VisualPlannerTab({
   const [modSearch, setModSearch] = useState("");
   const [modFilter, setModFilter] = useState<"all" | "prefix" | "suffix" | "desecrated" | "bloodforged">("all");
   const [budget, setBudget] = useState<string>("20");
-  const [maxStates, setMaxStates] = useState<string>("20000");
+  const [maxStates, setMaxStates] = useState<string>("8000");
 
   const [solution, setSolution] = useState<SolveResponse | null>(null);
   const [solving, setSolving] = useState(false);
@@ -93,11 +96,14 @@ export function VisualPlannerTab({
       presets.find((p) => p.id.includes("gloves_haunted")) ||
       presets[0];
     if (chosen) {
+      setSelectedPresetId(chosen.id);
       setSpec(structuredClone(chosen.spec));
       setRepoeDir(chosen.repoe_dir);
       setCraftTitle(chosen.title);
       setBudget(chosen.spec.risk?.budget ? String(chosen.spec.risk.budget) : "20");
-      setMaxStates(chosen.spec.risk?.max_states ? String(chosen.spec.risk.max_states) : "20000");
+      setMaxStates(chosen.spec.risk?.max_states ? String(Math.min(chosen.spec.risk.max_states, 10000)) : "8000");
+      setSolution(null);
+      setError(null);
     }
   }, [presets, initialPresetId]);
 
@@ -142,16 +148,20 @@ export function VisualPlannerTab({
   const loadPreset = (presetId: string) => {
     const p = presets.find((x) => x.id === presetId);
     if (!p) return;
+    setSelectedPresetId(p.id);
+    onSelectPreset?.(p.id);
     setSpec(structuredClone(p.spec));
     setRepoeDir(p.repoe_dir);
     setCraftTitle(p.title);
     setBudget(p.spec.risk?.budget ? String(p.spec.risk.budget) : "20");
-    setMaxStates(p.spec.risk?.max_states ? String(p.spec.risk.max_states) : "20000");
+    setMaxStates(p.spec.risk?.max_states ? String(Math.min(p.spec.risk.max_states, 10000)) : "8000");
     setSolution(null);
+    setError(null);
   };
 
   const handleBaseChange = (baseName: string) => {
     const found = bases.find((b) => b.name === baseName);
+    setSelectedPresetId("");
     setRepoeDir(found?.repoe_dir);
     setSpec({
       ...spec,
@@ -261,6 +271,14 @@ export function VisualPlannerTab({
               <Sliders size={15} color="var(--gold)" /> Craft Builder
             </h3>
             <div style={{ display: "flex", gap: 6 }}>
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={solving || spec.goal.all_of.length === 0}
+                onClick={handleSolve}
+                title="Solve full buy-in comparison, cost distribution, and step-by-step playbook"
+              >
+                <Play size={12} /> {solving ? "Solving..." : "Solve"}
+              </button>
               <button className="btn btn-sm" onClick={openToml}>
                 <Code2 size={13} /> TOML
               </button>
@@ -276,9 +294,9 @@ export function VisualPlannerTab({
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <label style={{ fontSize: 11.5, color: "var(--muted)" }}>Load Preset</label>
-            <select onChange={(e) => loadPreset(e.target.value)} defaultValue="">
+            <select value={selectedPresetId} onChange={(e) => loadPreset(e.target.value)}>
               <option value="" disabled>
-                Choose a preset craft...
+                Custom / choose a preset craft...
               </option>
               {presets.map((p) => (
                 <option key={p.id} value={p.id}>

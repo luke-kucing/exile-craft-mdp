@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Clipboard, Play, Sparkles, Radio, AlertTriangle } from "lucide-react";
+import { Clipboard, Play, Sparkles, Radio, AlertTriangle, Sliders, FilePlus2 } from "lucide-react";
 import { api, formatMulti, formatShort, isTauriDesktop } from "../api/client";
 import type { CraftSpec, NextResponse, PresetSummary, PriceSnapshot } from "../types";
 import { PoEItemCard } from "./PoEItemCard";
@@ -15,7 +15,6 @@ Item Level: 81
 +22% to Fire Resistance
 24% increased Ignite Magnitude
 18% increased Attack Speed (desecrated)
-+32 to Dexterity
 Haunted by Tormented Spirits (fractured)`;
 
 const SAMPLE_TRAP = `Item Class: Traps
@@ -55,21 +54,85 @@ Item Level: 84
 +38% to Fire Resistance
 +41 to Intelligence`;
 
-const ALL_SAMPLES = new Set([SAMPLE_GLOVES, SAMPLE_TRAP, SAMPLE_BOW, SAMPLE_CHEST]);
+const SAMPLE_AMULET = `Item Class: Amulets
+Rarity: Rare
+Solstice Pendant
+Solar Amulet
+--------
+Item Level: 82
+--------
++48 to Spirit
++3 to Level of all Spell Skills
++115 to maximum Life
++38% to Fire Resistance`;
 
-function sampleForBase(baseItem: string): string | null {
-  const b = baseItem.toLowerCase();
+const SAMPLE_WAND = `Item Class: Wands
+Rarity: Rare
+Tempest Spire
+Siphoning Wand
+--------
+Item Level: 82
+--------
++3 to Level of all Lightning Spell Skills
+88% increased Spell Damage
+16% increased Cast Speed
++38% to Cold Resistance`;
+
+const SAMPLE_BREACH_RING = `Item Class: Rings
+Rarity: Rare
+Rift Band
+Breach Ring
+--------
+Item Level: 82
+--------
++118 to maximum Mana
+14% increased Cast Speed
++36% to Fire Resistance`;
+
+const SAMPLE_AMETHYST_RING = `Item Class: Rings
+Rarity: Rare
+Dusk Loop
+Amethyst Ring
+--------
+Item Level: 84
+--------
++72 to maximum Life
++42% to Fire Resistance
++38% to Cold Resistance`;
+
+function cleanBaseForSpec(spec: CraftSpec): string {
+  const cleanName = spec.base_item.split("(")[0].trim();
+  const isNormalStart =
+    spec.enabled_methods.includes("transmute_augment") ||
+    spec.enabled_methods.includes("alchemy");
+  const rarity = isNormalStart ? "Normal" : "Rare";
+  return `Rarity: ${rarity}\n${cleanName}\n--------\nItem Level: ${spec.ilvl}`;
+}
+
+function sampleForSpec(spec: CraftSpec): string {
+  const b = spec.base_item.toLowerCase();
   if (b.includes("glove")) return SAMPLE_GLOVES;
   if (b.includes("trap")) return SAMPLE_TRAP;
   if (b.includes("bow")) return SAMPLE_BOW;
   if (b.includes("robe") || b.includes("garb") || b.includes("raiment")) return SAMPLE_CHEST;
-  return null;
+  if (b.includes("solar amulet")) return SAMPLE_AMULET;
+  if (b.includes("wand")) return SAMPLE_WAND;
+  if (b.includes("breach ring")) return SAMPLE_BREACH_RING;
+  if (b.includes("amethyst ring")) return SAMPLE_AMETHYST_RING;
+  return cleanBaseForSpec(spec);
+}
+
+function itemMatchesSpecBase(text: string, baseItem: string): boolean {
+  const core = baseItem.split("(")[0].trim().toLowerCase();
+  if (!core) return true;
+  return text.toLowerCase().includes(core);
 }
 
 interface Props {
   presets: PresetSummary[];
   activePresetId: string;
   onSelectPreset: (id: string) => void;
+  onOpenInPlanner: (presetId: string) => void;
   customSpec?: { title: string; spec: CraftSpec; repoe_dir?: string } | null;
   prices: PriceSnapshot | null;
   clipboardWatch: boolean;
@@ -80,6 +143,7 @@ export function LiveCompanionTab({
   presets,
   activePresetId,
   onSelectPreset,
+  onOpenInPlanner,
   customSpec,
   prices,
   clipboardWatch,
@@ -87,6 +151,7 @@ export function LiveCompanionTab({
 }: Props) {
   const [useCustom, setUseCustom] = useState(false);
   const [itemText, setItemText] = useState(SAMPLE_GLOVES);
+  const [isAutoSample, setIsAutoSample] = useState(true);
   const [result, setResult] = useState<NextResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,21 +161,31 @@ export function LiveCompanionTab({
   const activeSpec: CraftSpec | undefined = useCustom && customSpec ? customSpec.spec : activePreset?.spec;
   const activeRepoeDir = useCustom && customSpec ? customSpec.repoe_dir : activePreset?.repoe_dir;
 
-  // When switching target craft profile while showing a built-in sample, auto-load the matching base sample!
+  // When a custom spec is sent from Visual Planner, switch to it automatically!
+  useEffect(() => {
+    if (customSpec) {
+      setUseCustom(true);
+      setItemText(sampleForSpec(customSpec.spec));
+      setIsAutoSample(true);
+      setResult(null);
+      setError(null);
+    }
+  }, [customSpec]);
+
+  // Whenever the Target Craft Profile changes, clear stale results and auto-load a matching sample
+  // if the textarea holds an auto-loaded sample (or is empty).
   useEffect(() => {
     if (!activeSpec) return;
-    if (ALL_SAMPLES.has(itemText)) {
-      const matching = sampleForBase(activeSpec.base_item);
-      if (matching && matching !== itemText) {
-        setItemText(matching);
-        setResult(null);
-        setError(null);
-      }
+    setResult(null);
+    setError(null);
+    if (isAutoSample || !itemText.trim()) {
+      setItemText(sampleForSpec(activeSpec));
+      setIsAutoSample(true);
     }
-  }, [activeSpec?.base_item]);
+  }, [activePreset?.id, useCustom, activeSpec?.base_item, activeSpec?.ilvl]);
 
-  // Auto-detect pasted item's base and switch preset if the active preset does NOT already match!
-  const autoMatchPresetForText = (txt: string): PresetSummary | undefined => {
+  // Auto-detect pasted item's base ONLY when user pastes / captures clipboard (never hijacks dropdown!).
+  const autoMatchPresetForPaste = (txt: string): PresetSummary | undefined => {
     const lo = txt.toLowerCase();
     if (activePreset) {
       const curCore = activePreset.base_item.split("(")[0].trim().toLowerCase();
@@ -132,10 +207,11 @@ export function LiveCompanionTab({
     return undefined;
   };
 
-  const analyze = async (textOverride?: string) => {
+  const analyze = async (textOverride?: string, fromClipboardPaste = false) => {
     const txt = (textOverride ?? itemText).trim();
     if (!txt) return;
-    const autoPreset = !useCustom ? autoMatchPresetForText(txt) : undefined;
+    const autoPreset =
+      fromClipboardPaste && !useCustom ? autoMatchPresetForPaste(txt) : undefined;
     const specToUse = autoPreset ? autoPreset.spec : activeSpec;
     const dirToUse = autoPreset ? autoPreset.repoe_dir : activeRepoeDir;
     if (!specToUse) return;
@@ -149,6 +225,7 @@ export function LiveCompanionTab({
       });
       setResult(resp);
     } catch (e) {
+      setResult(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
@@ -159,7 +236,8 @@ export function LiveCompanionTab({
     let unlisten: (() => void) | undefined;
     api.onClipboardItem((clipText) => {
       setItemText(clipText);
-      void analyze(clipText);
+      setIsAutoSample(false);
+      void analyze(clipText, true);
     }).then((fn) => {
       unlisten = fn;
     });
@@ -173,12 +251,32 @@ export function LiveCompanionTab({
       const txt = await api.readClipboard();
       if (txt.trim()) {
         setItemText(txt);
-        await analyze(txt);
+        setIsAutoSample(false);
+        await analyze(txt, true);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+
+  const loadCleanBase = async () => {
+    if (!activeSpec) return;
+    const txt = cleanBaseForSpec(activeSpec);
+    setItemText(txt);
+    setIsAutoSample(true);
+    await analyze(txt, false);
+  };
+
+  const loadMatchingSample = async () => {
+    if (!activeSpec) return;
+    const txt = sampleForSpec(activeSpec);
+    setItemText(txt);
+    setIsAutoSample(true);
+    await analyze(txt, false);
+  };
+
+  const baseMismatchWarning =
+    activeSpec && itemText.trim().length > 0 && !itemMatchesSpecBase(itemText, activeSpec.base_item);
 
   const bestEv = result?.advice[0]?.expected_total_remaining_cost ?? 0;
 
@@ -205,6 +303,7 @@ export function LiveCompanionTab({
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <select
+              style={{ width: "100%" }}
               value={useCustom && customSpec ? "__custom__" : activePreset?.id ?? ""}
               onChange={(e) => {
                 if (e.target.value === "__custom__") {
@@ -231,16 +330,28 @@ export function LiveCompanionTab({
                   fontSize: 12,
                   color: "var(--muted)",
                   background: "var(--bg-card)",
-                  padding: "7px 10px",
+                  padding: "8px 10px",
                   borderRadius: 7,
                   border: "1px solid var(--border)",
                 }}
               >
-                <div>
-                  <strong style={{ color: "var(--text)" }}>{activeSpec.base_item}</strong> · ilvl{" "}
-                  <span className="num">{activeSpec.ilvl}</span>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div>
+                    <strong style={{ color: "var(--text)" }}>{activeSpec.base_item}</strong> · ilvl{" "}
+                    <span className="num">{activeSpec.ilvl}</span> ·{" "}
+                    <span>{activeSpec.enabled_methods.length} methods</span>
+                  </div>
+                  {activePreset && !useCustom && (
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => onOpenInPlanner(activePreset.id)}
+                      title="Open this exact craft profile in the Visual Planner to edit targets or solve the full buy-in playbook"
+                    >
+                      <Sliders size={12} /> Full Plan / Edit
+                    </button>
+                  )}
                 </div>
-                <div style={{ marginTop: 3 }}>
+                <div style={{ marginTop: 4 }}>
                   Targets:{" "}
                   {activeSpec.goal.all_of
                     .map((t) => `${t.group} (≤T${t.tier_max})`)
@@ -254,62 +365,58 @@ export function LiveCompanionTab({
         <div className="card">
           <div className="card-header">
             <h3 className="card-title">
-              <Clipboard size={15} color="var(--gold)" /> Paste In-Game Item (Ctrl+C)
+              <Clipboard size={15} color="var(--gold)" /> Current Item
             </h3>
-            <div style={{ display: "flex", gap: 6 }}>
+            <div style={{ display: "flex", gap: 6, flexWrap: "nowrap" }}>
               <button className="btn btn-sm" onClick={handleReadClipboard}>
                 Paste Clipboard
               </button>
               <button
                 className="btn btn-sm"
-                onClick={() => {
-                  setItemText(SAMPLE_BOW);
-                  const bowPreset =
-                    presets.find((p) => p.id.includes("gemini_bow") && p.id.includes("full_repoe")) ??
-                    presets.find((p) => p.id.includes("gemini_bow"));
-                  if (bowPreset) {
-                    setUseCustom(false);
-                    onSelectPreset(bowPreset.id);
-                  }
-                }}
+                disabled={loading || !activeSpec}
+                onClick={loadCleanBase}
+                title="Start from a blank base item for the selected Target Craft Profile and get Step 1 advice"
               >
-                Sample Bow
+                <FilePlus2 size={12} /> Clean Base
               </button>
               <button
                 className="btn btn-sm"
-                onClick={() => {
-                  setItemText(SAMPLE_GLOVES);
-                  const glovesPreset = presets.find((p) => p.id.includes("gloves_haunted"));
-                  if (glovesPreset) {
-                    setUseCustom(false);
-                    onSelectPreset(glovesPreset.id);
-                  }
-                }}
+                disabled={loading || !activeSpec}
+                onClick={loadMatchingSample}
+                title="Load a mid-craft sample item matching the selected Target Craft Profile"
               >
-                Sample Gloves
-              </button>
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  setItemText(SAMPLE_TRAP);
-                  const trapPreset = presets.find((p) => p.id.includes("heavy_trap_ilvl80"));
-                  if (trapPreset) {
-                    setUseCustom(false);
-                    onSelectPreset(trapPreset.id);
-                  }
-                }}
-              >
-                Sample Trap
+                Load Sample
               </button>
             </div>
           </div>
+
+          {baseMismatchWarning && activeSpec && (
+            <div className="warn-box" style={{ marginBottom: 8, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span>
+                Pasted item doesn&apos;t look like <strong>{activeSpec.base_item}</strong>.
+              </span>
+              <button className="btn btn-sm" onClick={loadMatchingSample}>
+                Switch to {activeSpec.base_item.split("(")[0].trim()} Sample
+              </button>
+            </div>
+          )}
 
           <textarea
             className="code-area"
             rows={13}
             value={itemText}
-            onChange={(e) => setItemText(e.target.value)}
-            placeholder="Hover an item in PoE2, press Ctrl+C, then paste here (or enable Auto Ctrl+C in desktop mode)..."
+            onChange={(e) => {
+              setItemText(e.target.value);
+              setIsAutoSample(false);
+            }}
+            onPaste={(e) => {
+              const pasted = e.clipboardData.getData("text");
+              if (pasted.trim()) {
+                setIsAutoSample(false);
+                if (!useCustom) autoMatchPresetForPaste(pasted);
+              }
+            }}
+            placeholder="Hover an item in PoE2, press Ctrl+C, then paste here — or click Clean Base / Load Sample above..."
           />
 
           <div style={{ display: "flex", justifyContent: "space-between", marginTop: 10 }}>

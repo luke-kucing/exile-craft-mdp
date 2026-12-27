@@ -764,22 +764,24 @@ impl CraftService {
             total_expected: f64,
         }
 
-        let mut evaluated = Vec::with_capacity(bases.len());
-        for b in bases {
-            let start_state = pool.state_from_buy_in_base(&b, &spec, track_w, track_h)?;
-            let engine =
-                ActionEngine::new(&dataset, &pool, &spec, prices.clone(), start_state, b.cost);
-            let graph = MdpGraph::build(&pool, &engine, start_state);
-            let sol = solve_policy_iteration(&graph)?;
-            let total_expected = b.cost + sol.start_cost(&graph);
-            evaluated.push(BaseResult {
-                base: b,
-                engine,
-                graph,
-                sol,
-                total_expected,
-            });
-        }
+        let mut evaluated: Vec<BaseResult> = bases
+            .into_par_iter()
+            .map(|b| -> Result<BaseResult> {
+                let start_state = pool.state_from_buy_in_base(&b, &spec, track_w, track_h)?;
+                let engine =
+                    ActionEngine::new(&dataset, &pool, &spec, prices.clone(), start_state, b.cost);
+                let graph = MdpGraph::build(&pool, &engine, start_state);
+                let sol = solve_policy_iteration(&graph)?;
+                let total_expected = b.cost + sol.start_cost(&graph);
+                Ok(BaseResult {
+                    base: b,
+                    engine,
+                    graph,
+                    sol,
+                    total_expected,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         evaluated.sort_by(|a, b| a.total_expected.total_cmp(&b.total_expected));
         let best = &evaluated[0];
         let warnings = best.engine.price_warnings(&pool);
