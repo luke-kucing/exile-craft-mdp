@@ -486,15 +486,27 @@ export function VisualPlannerTab({
                     border: "1px solid var(--border)",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
                     <span
                       className={`badge ${t.side === "suffix" ? "badge-suffix" : "badge-prefix"}`}
+                      style={{ flexShrink: 0 }}
                     >
                       {t.side === "suffix" ? "S" : "P"}
                     </span>
-                    <span style={{ fontWeight: 600, fontSize: 12.5 }}>{t.group}</span>
+                    <span
+                      title={t.group}
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 12.5,
+                        minWidth: 0,
+                        overflowWrap: "anywhere",
+                        wordBreak: "break-word",
+                      }}
+                    >
+                      {t.group}
+                    </span>
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                     <select
                       value={t.tier_max}
                       onChange={(e) => updateTargetTier(idx, Number(e.target.value))}
@@ -551,14 +563,26 @@ export function VisualPlannerTab({
           <div className="mod-picker-list">
             {filteredGroups.map((g) => (
               <div key={`${g.side}-${g.group}`} className="mod-picker-item">
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", minWidth: 0 }}>
                     <span
                       className={`badge ${g.side === "prefix" ? "badge-prefix" : "badge-suffix"}`}
+                      style={{ flexShrink: 0 }}
                     >
                       {g.side === "prefix" ? "P" : "S"}
                     </span>
-                    <span style={{ fontWeight: 600, fontSize: 12 }}>{g.group}</span>
+                    <span
+                      title={g.group}
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 12,
+                        minWidth: 0,
+                        overflowWrap: "anywhere",
+                        wordBreak: "break-word",
+                      }}
+                    >
+                      {g.group}
+                    </span>
                     {g.is_desecrated && <span className="badge badge-desecrated">Desecrated</span>}
                     {g.is_bloodforged && <span className="badge badge-bloodforged">Bloodforged</span>}
                   </div>
@@ -568,6 +592,7 @@ export function VisualPlannerTab({
                 </div>
                 <button
                   className="btn btn-sm"
+                  style={{ flexShrink: 0 }}
                   onClick={() => addTarget(g.group, g.side)}
                   title="Add as required goal mod"
                 >

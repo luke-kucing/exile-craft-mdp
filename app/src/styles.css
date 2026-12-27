@@ -157,16 +157,21 @@ body.overlay-body {
 
 .grid-2 {
   display: grid;
-  grid-template-columns: 430px 1fr;
+  grid-template-columns: 430px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
 
 .grid-planner {
   display: grid;
-  grid-template-columns: 460px 1fr;
+  grid-template-columns: 460px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+}
+
+.grid-2 > *,
+.grid-planner > * {
+  min-width: 0;
 }
 
 @media (max-width: 1120px) {
@@ -181,6 +186,9 @@ body.overlay-body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 14px 16px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .card-gold {
