@@ -554,6 +554,223 @@ table.data-table tr:hover td {
   background: linear-gradient(90deg, #d4a853, #f4d078);
 }
 
+/* Visual Planner Results Sub-Tabs & Playbook / Trade Snipe Cards */
+.subtabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #0d1018;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.subtab-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.subtab-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.subtab-btn.active {
+  background: linear-gradient(180deg, rgba(212, 168, 83, 0.2), rgba(212, 168, 83, 0.08));
+  color: var(--gold-bright);
+  box-shadow: inset 0 0 0 1px var(--border-gold);
+}
+
+.subtab-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.subtab-btn.active .subtab-count {
+  background: rgba(212, 168, 83, 0.25);
+  color: var(--gold-bright);
+}
+
+.playbook-start-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-radius: 9px;
+  background: linear-gradient(90deg, rgba(212, 168, 83, 0.16), rgba(212, 168, 83, 0.05));
+  border: 1px solid var(--border-gold);
+  margin-bottom: 12px;
+}
+
+.phase-block {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #101420;
+  overflow: hidden;
+}
+
+.phase-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.step-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1.05fr) 110px;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(39, 48, 70, 0.45);
+}
+
+.step-row:last-child {
+  border-bottom: none;
+}
+
+.step-row.start-row {
+  background: rgba(212, 168, 83, 0.07);
+}
+
+.step-action-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: rgba(212, 168, 83, 0.14);
+  border: 1px solid var(--border-gold);
+  color: var(--gold-bright);
+  font-weight: 700;
+  font-size: 12.5px;
+}
+
+.mod-pill-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.mod-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.mod-pill.fractured {
+  border-color: rgba(232, 194, 104, 0.55);
+  background: rgba(232, 194, 104, 0.12);
+  color: var(--fractured);
+}
+
+.mod-pill.desecrated {
+  border-color: rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.11);
+  color: var(--desecrated);
+}
+
+.mod-pill.blocked {
+  border-color: rgba(251, 113, 133, 0.5);
+  background: rgba(251, 113, 133, 0.12);
+  color: #fda4af;
+}
+
+.snipe-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) 260px 175px;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.snipe-card:hover {
+  border-color: #3a4665;
+}
+
+.snipe-price-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.snipe-metric {
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: #101420;
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.snipe-metric-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.snipe-metric-val {
+  font-size: 14px;
+  font-weight: 700;
+  margin-top: 2px;
+}
+
+.side-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.side-compare-box {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #101420;
+  border: 1px solid var(--border);
+}
+
+@media (max-width: 960px) {
+  .step-row,
+  .snipe-card {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Transparent In-Game Overlay HUD */
 .overlay-hud {
   height: 100vh;

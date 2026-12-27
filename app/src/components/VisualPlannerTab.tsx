@@ -8,6 +8,10 @@ import {
   ArrowRight,
   Sliders,
   AlertTriangle,
+  BookOpen,
+  ShoppingBag,
+  BarChart3,
+  Zap,
 } from "lucide-react";
 import { api, formatMulti, formatShort } from "../api/client";
 import type {
@@ -15,10 +19,13 @@ import type {
   BaseItemCatalogEntry,
   BaseModsResponse,
   CraftSpec,
+  PlaybookRow,
   PresetSummary,
   PriceSnapshot,
   SolveResponse,
+  StateModTag,
 } from "../types";
+import { formatModGroup } from "../utils/modFormat";
 import { RiskChart } from "./RiskChart";
 
 const POE2_METHODS: { id: string; label: string; group: string }[] = [
@@ -104,6 +111,8 @@ export function VisualPlannerTab({
   const [solution, setSolution] = useState<SolveResponse | null>(null);
   const [solving, setSolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resultsTab, setResultsTab] = useState<"playbook" | "snipes" | "cost">("playbook");
+  const [showRawStates, setShowRawStates] = useState(false);
 
   const [showToml, setShowToml] = useState(false);
   const [tomlText, setTomlText] = useState("");
@@ -295,12 +304,12 @@ export function VisualPlannerTab({
     });
   };
 
-  const handleSolve = async () => {
+  const runSolve = async (capOverride?: number) => {
     setSolving(true);
     setError(null);
     try {
       const bNum = parseFloat(budget);
-      const capNum = parseInt(maxStates, 10);
+      const capNum = capOverride ?? parseInt(maxStates, 10);
       const resp = await api.solveCraft({
         spec,
         repoe_dir: repoeDir,
@@ -318,6 +327,13 @@ export function VisualPlannerTab({
     } finally {
       setSolving(false);
     }
+  };
+
+  const handleSolve = () => runSolve();
+
+  const handleRaiseCapAndSolve = (newCap: number) => {
+    setMaxStates(String(newCap));
+    void runSolve(newCap);
   };
 
   const openToml = async () => {
@@ -503,7 +519,7 @@ export function VisualPlannerTab({
                         wordBreak: "break-word",
                       }}
                     >
-                      {t.group}
+                      {formatModGroup(t.group)}
                     </span>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -581,7 +597,7 @@ export function VisualPlannerTab({
                         wordBreak: "break-word",
                       }}
                     >
-                      {g.group}
+                      {formatModGroup(g.group)}
                     </span>
                     {g.is_desecrated && <span className="badge badge-desecrated">Desecrated</span>}
                     {g.is_bloodforged && <span className="badge badge-bloodforged">Bloodforged</span>}
@@ -749,197 +765,601 @@ export function VisualPlannerTab({
                 <div className="kpi-value num" style={{ color: "var(--good)" }}>
                   {solution.solve_ms.toFixed(0)} ms
                 </div>
-                <div className="kpi-sub">{solution.goal}</div>
+                <div className="kpi-sub" title={solution.goal}>
+                  {spec.goal.all_of
+                    .map((t) => `${formatModGroup(t.group)} ≤T${t.tier_max}`)
+                    .join(" + ") || solution.goal}
+                </div>
               </div>
             </div>
 
-            {/* Buy-in Comparison */}
-            <div className="card">
-              <div className="card-header">
-                <h3 className="card-title">Buy-In Entry Comparison</h3>
-              </div>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Starting Base</th>
-                    <th>Buy Cost</th>
-                    <th>Craft EV</th>
-                    <th>Total EV</th>
-                    <th>States</th>
-                    <th>First Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {solution.entries.map((e, i) => (
-                    <tr key={e.name} className={i === 0 ? "best-row" : ""}>
-                      <td style={{ fontWeight: i === 0 ? 700 : 500 }}>{e.name}</td>
-                      <td className="num">{e.buy_cost.toFixed(2)}d</td>
-                      <td className="num">{e.craft_ev.toFixed(2)}d</td>
-                      <td className="num" style={{ color: i === 0 ? "var(--gold-bright)" : "var(--text)" }}>
-                        {formatMulti(e.total_ev, prices)}
-                      </td>
-                      <td className="num" style={{ color: "var(--muted)" }}>
-                        {e.states.toLocaleString()}
-                      </td>
-                      <td>{e.first_action}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            {/* Sub-Tabs for Clean, Scannable Results */}
+            <div className="subtabs">
+              <button
+                className={`subtab-btn ${resultsTab === "playbook" ? "active" : ""}`}
+                onClick={() => setResultsTab("playbook")}
+              >
+                <BookOpen size={14} />
+                Crafting Playbook
+                <span className="subtab-count">{solution.playbook.length}</span>
+              </button>
+              <button
+                className={`subtab-btn ${resultsTab === "snipes" ? "active" : ""}`}
+                onClick={() => setResultsTab("snipes")}
+              >
+                <ShoppingBag size={14} />
+                Trade Snipes &amp; Buy-Ins
+                <span className="subtab-count">{solution.flip_opportunities.length}</span>
+              </button>
+              <button
+                className={`subtab-btn ${resultsTab === "cost" ? "active" : ""}`}
+                onClick={() => setResultsTab("cost")}
+              >
+                <BarChart3 size={14} />
+                Cost &amp; Shopping List
+              </button>
             </div>
 
-            {/* Completed-Side Flip & Undervalued Buy-In Arbitrage (#3) */}
-            {(solution.side_analysis || solution.flip_opportunities.length > 0) && (
+            {/* TAB 1: STEP-BY-STEP CRAFTING PLAYBOOK */}
+            {resultsTab === "playbook" && (
               <div className="card card-gold">
                 <div className="card-header">
-                  <h3 className="card-title">Completed-Side Flip & Undervalued Buy-In Arbitrage</h3>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Target Sell (d):</span>
-                    <input
-                      type="number"
-                      step="0.5"
-                      style={{ width: 76, padding: "3px 7px", fontSize: 12 }}
-                      value={targetSellPrice}
-                      onChange={(e) => setTargetSellPrice(e.target.value)}
-                    />
+                  <div>
+                    <h3 className="card-title">
+                      <BookOpen size={15} color="var(--gold)" /> Step-by-Step Crafting Playbook
+                    </h3>
+                    <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                      Match your item&apos;s current mods &amp; affix slots on the left, then click the highlighted action.
+                    </div>
                   </div>
-                </div>
-
-                {solution.side_analysis && (
-                  <div
+                  <label
                     style={{
-                      padding: "8px 10px",
-                      borderRadius: 7,
-                      background: "rgba(212, 168, 83, 0.09)",
-                      border: "1px solid var(--border-gold)",
-                      marginBottom: 10,
-                      fontSize: 12,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      fontSize: 11.5,
+                      color: "var(--muted)",
+                      cursor: "pointer",
+                      userSelect: "none",
                     }}
                   >
-                    <div style={{ fontWeight: 700, color: "var(--gold-bright)" }}>
-                      {solution.side_analysis.recommended_buy_side}
+                    <input
+                      type="checkbox"
+                      checked={showRawStates}
+                      onChange={(e) => setShowRawStates(e.target.checked)}
+                    />
+                    Raw solver IDs
+                  </label>
+                </div>
+
+                {/* Start Here Callout */}
+                <div className="playbook-start-banner">
+                  <div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        textTransform: "uppercase",
+                        letterSpacing: "0.05em",
+                        color: "var(--gold)",
+                        fontWeight: 700,
+                      }}
+                    >
+                      Start Here · Optimal Route
                     </div>
-                    <div style={{ color: "var(--text)", marginTop: 2 }}>
-                      {solution.side_analysis.summary}
-                    </div>
-                    <div style={{ color: "var(--muted)", marginTop: 3, fontSize: 11.5 }} className="num">
-                      Finish Prefixes EV: <strong>{formatShort(solution.side_analysis.finish_prefixes_ev, prices)}</strong> ·
-                      Finish Suffixes EV: <strong>{formatShort(solution.side_analysis.finish_suffixes_ev, prices)}</strong>
+                    <div style={{ fontSize: 13.5, marginTop: 2 }}>
+                      Start on <strong>{solution.optimal_entry}</strong>
+                      {solution.entries[0]?.first_action && (
+                        <>
+                          {" "}→ First click:{" "}
+                          <strong style={{ color: "var(--gold-bright)" }}>
+                            {solution.entries[0].first_action}
+                          </strong>
+                        </>
+                      )}
                     </div>
                   </div>
-                )}
+                  <button
+                    className="btn btn-sm btn-primary"
+                    onClick={() => onSendToCompanion(craftTitle, spec, repoeDir)}
+                    title="Craft live with Ctrl+C item paste for instant exact next-click advice"
+                  >
+                    <Zap size={12} /> Craft Live (Ctrl+C)
+                  </button>
+                </div>
 
-                {solution.flip_opportunities.length > 0 && (
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Partial Trade2 Base State</th>
-                        <th>Rem. Craft EV</th>
-                        <th>Beats Scratch Below</th>
-                        <th>Max Buy @ Sell Price</th>
-                        <th>Best Next Click</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {solution.flip_opportunities.slice(0, 8).map((f, idx) => {
+                {/* Phase-Grouped Steps */}
+                <PlaybookPhases
+                  rows={solution.playbook}
+                  totalTargets={spec.goal.all_of.length}
+                  prices={prices}
+                  showRawStates={showRawStates}
+                />
+              </div>
+            )}
+
+            {/* TAB 2: TRADE SNIPES, FLIPS & BUY-IN COMPARISON */}
+            {resultsTab === "snipes" && (
+              <>
+                <div className="card card-gold">
+                  <div className="card-header" style={{ alignItems: "flex-start" }}>
+                    <div>
+                      <h3 className="card-title">
+                        <ShoppingBag size={15} color="var(--gold)" /> PoE2 Trade Base Snipes &amp; Flips
+                      </h3>
+                      <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                        Skip the hard early rolls by buying a half-finished base on PoE2 Trade. Enter your expected
+                        sell price to see the max you can pay and still profit.
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 7,
+                        flexShrink: 0,
+                        background: "var(--bg-card)",
+                        padding: "5px 9px",
+                        borderRadius: 8,
+                        border: "1px solid var(--border)",
+                      }}
+                    >
+                      <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Expected Sell (d):</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        style={{ width: 74, padding: "3px 7px", fontSize: 12.5, fontWeight: 700 }}
+                        value={targetSellPrice}
+                        onChange={(e) => setTargetSellPrice(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Side-Difficulty Verdict */}
+                  {solution.side_analysis && (() => {
+                    const sa = solution.side_analysis;
+                    const maxEv = Math.max(sa.finish_prefixes_ev, sa.finish_suffixes_ev, 0.01);
+                    const pPct = Math.round((sa.finish_prefixes_ev / maxEv) * 100);
+                    const sPct = Math.round((sa.finish_suffixes_ev / maxEv) * 100);
+                    return (
+                      <div
+                        style={{
+                          padding: "11px 13px",
+                          borderRadius: 9,
+                          background: "rgba(212, 168, 83, 0.08)",
+                          border: "1px solid var(--border-gold)",
+                          marginBottom: 12,
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                          <span style={{ fontWeight: 700, fontSize: 13.5, color: "var(--gold-bright)" }}>
+                            {sa.recommended_buy_side}
+                          </span>
+                          <span className="badge badge-tier-1">
+                            {sa.harder_side === "Balanced"
+                              ? "Balanced sides"
+                              : `${sa.harder_side} ${sa.difficulty_ratio.toFixed(1)}× harder`}
+                          </span>
+                        </div>
+                        <div style={{ color: "var(--text)", fontSize: 12.5, marginTop: 4 }}>
+                          {sa.summary}
+                        </div>
+                        <div className="side-compare-grid">
+                          <div className="side-compare-box">
+                            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 5 }}>
+                              <span style={{ color: "var(--muted)" }}>If you buy Suffixes &amp; craft Prefixes</span>
+                              <strong className="num">{formatShort(sa.finish_prefixes_ev, prices)}</strong>
+                            </div>
+                            <div className="bar-track">
+                              <div className="bar-fill" style={{ width: `${pPct}%`, background: "var(--prefix)" }} />
+                            </div>
+                          </div>
+                          <div className="side-compare-box">
+                            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 5 }}>
+                              <span style={{ color: "var(--muted)" }}>If you buy Prefixes &amp; craft Suffixes</span>
+                              <strong className="num">{formatShort(sa.finish_suffixes_ev, prices)}</strong>
+                            </div>
+                            <div className="bar-track">
+                              <div className="bar-fill" style={{ width: `${sPct}%`, background: "var(--suffix)" }} />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Trade Snipe Cards */}
+                  {solution.flip_opportunities.length === 0 ? (
+                    <div style={{ fontSize: 12.5, color: "var(--muted)", padding: "8px 0" }}>
+                      No intermediate partial bases beat your current starting base by more than 0.05d.
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+                      {solution.flip_opportunities.slice(0, 6).map((f, idx) => {
                         const sellNum = parseFloat(targetSellPrice);
                         const maxPayAtSell = Number.isFinite(sellNum)
                           ? sellNum - f.remaining_craft_ev
                           : NaN;
+                        const openP = (f.max_p ?? 3) - (f.filled_p ?? 0);
+                        const openS = (f.max_s ?? 3) - (f.filled_s ?? 0);
                         return (
-                          <tr key={`${f.state_label}-${idx}`}>
-                            <td className="num" style={{ fontSize: 11.5 }}>
-                              {f.has_fractured_target && (
-                                <span className="badge badge-fractured" style={{ marginRight: 5 }}>
-                                  Frac
+                          <div key={`${f.state_label}-${idx}`} className="snipe-card">
+                            {/* Left: What to search on Trade */}
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+                                <span
+                                  className={`badge ${
+                                    f.has_fractured_target ? "badge-fractured" : "badge-tier-1"
+                                  }`}
+                                >
+                                  {f.category_badge || `${f.hits} Target${f.hits === 1 ? "" : "s"}`}
                                 </span>
-                              )}
-                              {f.state_label}
-                            </td>
-                            <td className="num">{formatShort(f.remaining_craft_ev, prices)}</td>
-                            <td className="num" style={{ color: "var(--gold-bright)" }}>
-                              &lt; {formatShort(f.max_buy_price_at_breakeven, prices)}
-                            </td>
-                            <td
-                              className="num"
-                              style={{
-                                fontWeight: 600,
-                                color:
-                                  Number.isFinite(maxPayAtSell) && maxPayAtSell > 0
-                                    ? "var(--good)"
-                                    : "var(--bad)",
-                              }}
-                            >
-                              {Number.isFinite(maxPayAtSell)
-                                ? maxPayAtSell > 0
-                                  ? `≤ ${formatShort(maxPayAtSell, prices)}`
-                                  : "Unprofitable"
-                                : "—"}
-                            </td>
-                            <td style={{ fontSize: 12 }}>{f.best_first_action}</td>
-                          </tr>
+                                <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                                  Search PoE2 Trade for:
+                                </span>
+                              </div>
+                              <StateModPills
+                                modTags={f.mod_tags}
+                                statusFlags={f.status_flags}
+                                filledP={f.filled_p}
+                                maxP={f.max_p}
+                                filledS={f.filled_s}
+                                maxS={f.max_s}
+                                fallbackLabel={f.state_label}
+                                showSlotRequirement
+                                openP={openP}
+                                openS={openS}
+                              />
+                            </div>
+
+                            {/* Middle: Clear Price Limits */}
+                            <div className="snipe-price-grid">
+                              <div
+                                className="snipe-metric"
+                                title={`Cheaper than crafting from scratch (${formatShort(solution.optimal_total_ev, prices)} total EV)`}
+                              >
+                                <div className="snipe-metric-label">Beats Scratch</div>
+                                <div className="snipe-metric-val num" style={{ color: "var(--gold-bright)" }}>
+                                  &lt; {formatShort(f.max_buy_price_at_breakeven, prices)}
+                                </div>
+                              </div>
+                              <div
+                                className="snipe-metric"
+                                title={`Target sell (${targetSellPrice || "?"}d) minus remaining craft EV (${formatShort(f.remaining_craft_ev, prices)})`}
+                              >
+                                <div className="snipe-metric-label">Max Buy @ {targetSellPrice || "?"}d</div>
+                                <div
+                                  className="snipe-metric-val num"
+                                  style={{
+                                    color:
+                                      Number.isFinite(maxPayAtSell) && maxPayAtSell > 0
+                                        ? "var(--good)"
+                                        : "var(--bad)",
+                                  }}
+                                >
+                                  {Number.isFinite(maxPayAtSell)
+                                    ? maxPayAtSell > 0
+                                      ? `≤ ${formatShort(maxPayAtSell, prices)}`
+                                      : "No Margin"
+                                    : "—"}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Right: Finish EV + Next Click */}
+                            <div style={{ fontSize: 12, textAlign: "right" }}>
+                              <div style={{ color: "var(--muted)", fontSize: 11 }}>
+                                Cost to finish:{" "}
+                                <strong className="num" style={{ color: "var(--text)" }}>
+                                  {formatShort(f.remaining_craft_ev, prices)}
+                                </strong>
+                              </div>
+                              <div style={{ marginTop: 4, fontWeight: 600, color: "var(--gold-bright)" }}>
+                                → {f.best_first_action}
+                              </div>
+                            </div>
+                          </div>
                         );
                       })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Buy-in Comparison */}
+                <div className="card">
+                  <div className="card-header">
+                    <div>
+                      <h3 className="card-title">Configured Buy-In Bases Comparison</h3>
+                      <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                        Direct EV comparison of every starting base configured in this craft profile.
+                      </div>
+                    </div>
+                  </div>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Starting Base</th>
+                        <th>Buy Cost</th>
+                        <th>Craft EV</th>
+                        <th>Total EV</th>
+                        <th>Graph Size</th>
+                        <th>First Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {solution.entries.map((e, i) => (
+                        <tr key={e.name} className={i === 0 ? "best-row" : ""}>
+                          <td style={{ fontWeight: i === 0 ? 700 : 500 }}>
+                            {e.name}
+                            {i === 0 && (
+                              <span className="badge badge-tier-1" style={{ marginLeft: 7 }}>
+                                Best EV
+                              </span>
+                            )}
+                          </td>
+                          <td className="num">{e.buy_cost.toFixed(2)}d</td>
+                          <td className="num">{e.craft_ev.toFixed(2)}d</td>
+                          <td className="num" style={{ color: i === 0 ? "var(--gold-bright)" : "var(--text)" }}>
+                            {formatMulti(e.total_ev, prices)}
+                          </td>
+                          <td className="num" style={{ color: "var(--muted)" }}>
+                            {e.states.toLocaleString()}
+                            {e.state_capped && (
+                              <button
+                                className="badge"
+                                style={{
+                                  marginLeft: 6,
+                                  background: "rgba(251, 191, 36, 0.16)",
+                                  borderColor: "rgba(251, 191, 36, 0.45)",
+                                  color: "var(--warn)",
+                                  cursor: "pointer",
+                                }}
+                                onClick={() => handleRaiseCapAndSolve(Math.max(25000, e.states * 3))}
+                                title="This entry hit the State Cap before exploring deeper branches (like self-fracturing). Click to raise State Cap and re-solve."
+                              >
+                                Capped · Raise
+                              </button>
+                            )}
+                          </td>
+                          <td>{e.first_action}</td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
-                )}
-              </div>
+                </div>
+              </>
             )}
 
-            {/* Risk Distribution + Shopping List */}
-            <div className="card">
-              <div className="card-header">
-                <h3 className="card-title">Cost Distribution & Shopping List</h3>
+            {/* TAB 3: COST DISTRIBUTION & SHOPPING LIST */}
+            {resultsTab === "cost" && (
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">Cost Distribution &amp; Shopping List</h3>
+                </div>
+                <RiskChart
+                  buyCost={solution.optimal_buy_cost}
+                  riskNeutral={solution.risk_neutral}
+                  riskAverse={solution.risk_averse}
+                  budgetSafe={solution.budget_safe}
+                  budget={solution.budget}
+                  budgetDpProb={solution.budget_dp_survival_prob}
+                  shoppingList={solution.shopping_list}
+                  milestones={solution.cost_by_milestone}
+                  prices={prices}
+                />
               </div>
-              <RiskChart
-                buyCost={solution.optimal_buy_cost}
-                riskNeutral={solution.risk_neutral}
-                riskAverse={solution.risk_averse}
-                budgetSafe={solution.budget_safe}
-                budget={solution.budget}
-                budgetDpProb={solution.budget_dp_survival_prob}
-                shoppingList={solution.shopping_list}
-                milestones={solution.cost_by_milestone}
-                prices={prices}
-              />
-            </div>
-
-            {/* Policy Playbook */}
-            <div className="card">
-              <div className="card-header">
-                <h3 className="card-title">Optimal Policy Playbook</h3>
-                <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                  Top {solution.playbook.length} reachable milestone states
-                </span>
-              </div>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Hits</th>
-                    <th>State</th>
-                    <th>Rem. EV</th>
-                    <th>Optimal Action</th>
-                    <th>Notes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {solution.playbook.map((row, idx) => (
-                    <tr key={idx}>
-                      <td className="num">{row.milestone_hits}</td>
-                      <td className="num" style={{ fontSize: 11.5 }}>{row.state_label}</td>
-                      <td className="num" style={{ color: "var(--gold-bright)" }}>
-                        {formatShort(row.remaining_ev, prices)}
-                      </td>
-                      <td style={{ fontWeight: 600 }}>{row.action_name}</td>
-                      <td style={{ color: "var(--muted)", fontSize: 12 }}>{row.note}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            )}
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+function StateModPills({
+  modTags,
+  statusFlags,
+  filledP,
+  maxP,
+  filledS,
+  maxS,
+  rarity,
+  fallbackLabel,
+  showSlotRequirement,
+  openP,
+  openS,
+}: {
+  modTags?: StateModTag[];
+  statusFlags?: string[];
+  filledP?: number;
+  maxP?: number;
+  filledS?: number;
+  maxS?: number;
+  rarity?: string;
+  fallbackLabel: string;
+  showSlotRequirement?: boolean;
+  openP?: number;
+  openS?: number;
+}) {
+  const hasStructured = modTags !== undefined && filledP !== undefined && filledS !== undefined;
+  if (!hasStructured) {
+    return <div className="num" style={{ fontSize: 11.5 }}>{fallbackLabel}</div>;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+      <div className="mod-pill-list">
+        {rarity && rarity !== "Rare" && (
+          <span className="badge badge-crafted">{rarity}</span>
+        )}
+        {modTags.length === 0 ? (
+          <span style={{ fontSize: 12, color: "var(--muted)", fontStyle: "italic" }}>
+            No target mods hit yet
+          </span>
+        ) : (
+          modTags.map((m, idx) => (
+            <span
+              key={`${m.group}-${idx}`}
+              className={`mod-pill ${
+                m.blocked
+                  ? "blocked"
+                  : m.fractured
+                    ? "fractured"
+                    : m.desecrated
+                      ? "desecrated"
+                      : ""
+              }`}
+              title={m.group}
+            >
+              <span
+                className={`badge ${m.side === "suffix" ? "badge-suffix" : "badge-prefix"}`}
+                style={{ padding: "0 5px", fontSize: 10 }}
+              >
+                {m.side === "suffix" ? "S" : "P"}
+              </span>
+              {m.blocked ? (
+                <span>Wrong tier: {formatModGroup(m.group)}</span>
+              ) : (
+                <span>
+                  {formatModGroup(m.group)} ≤T{m.tier_max}
+                </span>
+              )}
+              {m.fractured && (
+                <span style={{ fontSize: 10, opacity: 0.9 }}>· Frac</span>
+              )}
+              {m.desecrated && (
+                <span style={{ fontSize: 10, opacity: 0.9 }}>· Desec</span>
+              )}
+              {m.crafted && (
+                <span style={{ fontSize: 10, opacity: 0.9 }}>· Craft</span>
+              )}
+            </span>
+          ))
+        )}
+
+        {showSlotRequirement ? (
+          <>
+            {(openP ?? 0) > 0 && (
+              <span className="badge badge-prefix">Open Prefix</span>
+            )}
+            {(openS ?? 0) > 0 && (
+              <span className="badge badge-suffix">Open Suffix</span>
+            )}
+          </>
+        ) : (
+          <span className="badge badge-tier num">
+            {filledP}/{maxP ?? 3}P · {filledS}/{maxS ?? 3}S
+          </span>
+        )}
+      </div>
+
+      {statusFlags && statusFlags.length > 0 && (
+        <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+          {statusFlags.join(" · ")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlaybookPhases({
+  rows,
+  totalTargets,
+  prices,
+  showRawStates,
+}: {
+  rows: PlaybookRow[];
+  totalTargets: number;
+  prices: PriceSnapshot | null;
+  showRawStates: boolean;
+}) {
+  const grouped = useMemo(() => {
+    const map = new Map<number, PlaybookRow[]>();
+    for (const r of rows) {
+      const list = map.get(r.milestone_hits) ?? [];
+      list.push(r);
+      map.set(r.milestone_hits, list);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
+  }, [rows]);
+
+  if (grouped.length === 0) {
+    return <div style={{ color: "var(--muted)", fontSize: 12.5 }}>No reachable crafting steps found.</div>;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      {grouped.map(([hits, phaseRows], phaseIdx) => (
+        <div key={hits} className="phase-block">
+          <div className="phase-header">
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span className="badge badge-tier-1">Phase {phaseIdx + 1}</span>
+              <span>
+                {hits === 0
+                  ? `0 of ${totalTargets} Targets Hit — Hunting First Mod`
+                  : `${hits} of ${totalTargets} Target${hits === 1 ? "" : "s"} Hit`}
+              </span>
+            </div>
+            <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 500 }}>
+              {phaseRows.length} key state{phaseRows.length === 1 ? "" : "s"}
+            </span>
+          </div>
+
+          {phaseRows.map((row, idx) => (
+            <div key={idx} className={`step-row ${row.is_start ? "start-row" : ""}`}>
+              {/* Left: Item State */}
+              <div style={{ minWidth: 0 }}>
+                {row.is_start && (
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.04em",
+                      color: "var(--gold)",
+                      marginBottom: 4,
+                    }}
+                  >
+                    Starting State
+                  </div>
+                )}
+                <StateModPills
+                  modTags={row.mod_tags}
+                  statusFlags={row.status_flags}
+                  filledP={row.filled_p}
+                  maxP={row.max_p}
+                  filledS={row.filled_s}
+                  maxS={row.max_s}
+                  rarity={row.rarity}
+                  fallbackLabel={row.state_label}
+                />
+                {showRawStates && (
+                  <div className="num" style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 4 }}>
+                    {row.state_label}
+                  </div>
+                )}
+              </div>
+
+              {/* Middle: Optimal Action */}
+              <div>
+                <div className="step-action-pill">{row.action_name}</div>
+                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                  {row.note}
+                </div>
+              </div>
+
+              {/* Right: Remaining Cost */}
+              <div style={{ textAlign: "right" }}>
+                <div style={{ fontSize: 10.5, color: "var(--muted)", textTransform: "uppercase" }}>
+                  Avg Left
+                </div>
+                <div className="num" style={{ fontSize: 14.5, fontWeight: 700, color: "var(--gold-bright)" }}>
+                  {formatShort(row.remaining_ev, prices)}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      ))}
     </div>
   );
 }

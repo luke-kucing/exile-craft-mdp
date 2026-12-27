@@ -160,12 +160,31 @@ export interface BuyInEntrySummary {
   total_ev_formatted: string;
   states: number;
   edges: number;
+  state_capped?: boolean;
   first_action: string;
+}
+
+export interface StateModTag {
+  group: string;
+  side: AffixSide;
+  tier_max: number;
+  fractured?: boolean;
+  desecrated?: boolean;
+  crafted?: boolean;
+  blocked?: boolean;
 }
 
 export interface PlaybookRow {
   milestone_hits: number;
   state_label: string;
+  is_start?: boolean;
+  rarity?: string;
+  filled_p?: number;
+  max_p?: number;
+  filled_s?: number;
+  max_s?: number;
+  mod_tags?: StateModTag[];
+  status_flags?: string[];
   remaining_ev: number;
   remaining_ev_formatted: string;
   action_name: string;
@@ -200,6 +219,14 @@ export interface SideCompletionAnalysis {
 export interface FlipOpportunityRow {
   state_label: string;
   hits: number;
+  total_targets?: number;
+  category_badge?: string;
+  filled_p?: number;
+  max_p?: number;
+  filled_s?: number;
+  max_s?: number;
+  mod_tags?: StateModTag[];
+  status_flags?: string[];
   has_fractured_target: boolean;
   remaining_craft_ev: number;
   remaining_craft_ev_formatted: string;

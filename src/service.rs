@@ -10,14 +10,16 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::data::repoe::{AffixSide, ExchangeRates, ModStat, PriceTable, RepoeDataset};
-use crate::data::spec::{BuyInBase, CraftSpec, CraftingMethod, GameMode};
+use crate::data::spec::{BuyInBase, CraftSpec, CraftingMethod, GameMode, ItemRarity};
 use crate::data::sync::{PriceSource, load_or_fetch_live_prices};
 use crate::engine::actions::ActionEngine;
 use crate::engine::clipboard::{
     NextActionAdvice, abstract_concrete_item, advise_exact_next_action, parse_clipboard_item,
 };
 use crate::engine::mod_pool::ModPool;
-use crate::engine::state::{ConcreteItem, CraftState};
+use crate::engine::state::{
+    ConcreteItem, CraftState, CraftedSlot, DesecratedSlot, LOCK_PREFIXES, LOCK_SUFFIXES,
+};
 use crate::solver::analytics::{ActionUsage, analyze_policy};
 use crate::solver::graph::{IndexedTransition, MdpGraph};
 use crate::solver::policy_iteration::solve_policy_iteration;
@@ -118,13 +120,46 @@ pub struct BuyInEntrySummary {
     pub total_ev_formatted: String,
     pub states: usize,
     pub edges: usize,
+    #[serde(default)]
+    pub state_capped: bool,
     pub first_action: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StateModTag {
+    pub group: String,
+    pub side: AffixSide,
+    pub tier_max: u32,
+    #[serde(default)]
+    pub fractured: bool,
+    #[serde(default)]
+    pub desecrated: bool,
+    #[serde(default)]
+    pub crafted: bool,
+    #[serde(default)]
+    pub blocked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaybookRow {
     pub milestone_hits: usize,
     pub state_label: String,
+    #[serde(default)]
+    pub is_start: bool,
+    #[serde(default)]
+    pub rarity: String,
+    #[serde(default)]
+    pub filled_p: u8,
+    #[serde(default)]
+    pub max_p: u8,
+    #[serde(default)]
+    pub filled_s: u8,
+    #[serde(default)]
+    pub max_s: u8,
+    #[serde(default)]
+    pub mod_tags: Vec<StateModTag>,
+    #[serde(default)]
+    pub status_flags: Vec<String>,
     pub remaining_ev: f64,
     pub remaining_ev_formatted: String,
     pub action_name: String,
@@ -155,6 +190,22 @@ pub struct SideCompletionAnalysis {
 pub struct FlipOpportunityRow {
     pub state_label: String,
     pub hits: usize,
+    #[serde(default)]
+    pub total_targets: usize,
+    #[serde(default)]
+    pub category_badge: String,
+    #[serde(default)]
+    pub filled_p: u8,
+    #[serde(default)]
+    pub max_p: u8,
+    #[serde(default)]
+    pub filled_s: u8,
+    #[serde(default)]
+    pub max_s: u8,
+    #[serde(default)]
+    pub mod_tags: Vec<StateModTag>,
+    #[serde(default)]
+    pub status_flags: Vec<String>,
     pub has_fractured_target: bool,
     pub remaining_craft_ev: f64,
     pub remaining_craft_ev_formatted: String,
@@ -928,6 +979,7 @@ impl CraftService {
             (Vec::new(), Vec::new(), None)
         };
 
+        let state_cap = spec.risk.max_states;
         let entries = evaluated
             .iter()
             .map(|r| BuyInEntrySummary {
@@ -938,6 +990,7 @@ impl CraftService {
                 total_ev_formatted: prices.format_multi_currency(r.total_expected),
                 states: r.graph.num_states(),
                 edges: r.graph.num_edges(),
+                state_capped: state_cap.map_or(false, |cap| r.graph.num_states() >= cap),
                 first_action: r
                     .sol
                     .start_action_name(&r.graph)
@@ -1283,6 +1336,136 @@ impl CraftService {
     }
 }
 
+fn describe_state_structured(
+    st: &CraftState,
+    pool: &ModPool,
+) -> (String, u8, u8, u8, u8, Vec<StateModTag>, Vec<String>) {
+    let rarity = match st.rarity {
+        ItemRarity::Normal => "Normal",
+        ItemRarity::Magic => "Magic",
+        ItemRarity::Rare => "Rare",
+    }
+    .to_string();
+
+    let mut mod_tags = Vec::new();
+    for (i, t) in pool.goal.targets.iter().enumerate() {
+        let bit = 1u8 << i;
+        if (st.target_mask & bit) != 0 {
+            mod_tags.push(StateModTag {
+                group: t.group.clone(),
+                side: t.side,
+                tier_max: t.tier_max,
+                fractured: st.fractured.has_target(i as u8),
+                desecrated: matches!(st.desecrated, DesecratedSlot::Target(idx) if idx as usize == i),
+                crafted: matches!(st.crafted, CraftedSlot::Target(idx) if idx as usize == i),
+                blocked: false,
+            });
+        } else if (st.blocked_target_mask & bit) != 0 {
+            mod_tags.push(StateModTag {
+                group: t.group.clone(),
+                side: t.side,
+                tier_max: t.tier_max,
+                fractured: st.fractured.has_blocked_target(i as u8),
+                desecrated: matches!(st.desecrated, DesecratedSlot::BlockedTarget { idx, .. } if idx as usize == i),
+                crafted: matches!(st.crafted, CraftedSlot::BlockedTarget { idx, .. } if idx as usize == i),
+                blocked: true,
+            });
+        }
+    }
+
+    let mut status_flags = Vec::new();
+    if st.fractured.junk_p > 0 {
+        status_flags.push(if st.fractured.junk_p == 1 {
+            "Fractured non-target Prefix".to_string()
+        } else {
+            format!("{} Fractured non-target Prefixes", st.fractured.junk_p)
+        });
+    }
+    if st.fractured.junk_s > 0 {
+        status_flags.push(if st.fractured.junk_s == 1 {
+            "Fractured non-target Suffix".to_string()
+        } else {
+            format!("{} Fractured non-target Suffixes", st.fractured.junk_s)
+        });
+    }
+    match st.desecrated {
+        DesecratedSlot::JunkPrefix { .. } => {
+            status_flags.push("Desecrated filler Prefix".to_string())
+        }
+        DesecratedSlot::JunkSuffix { .. } => {
+            status_flags.push("Desecrated filler Suffix".to_string())
+        }
+        _ => {}
+    }
+    match st.crafted {
+        CraftedSlot::JunkPrefix { .. } => status_flags.push("Crafted filler Prefix".to_string()),
+        CraftedSlot::JunkSuffix { .. } => status_flags.push("Crafted filler Suffix".to_string()),
+        _ => {}
+    }
+    if st.forgemark_p > 0 || st.forgemark_s > 0 {
+        status_flags.push("Unrevealed Forgemark".to_string());
+    }
+    if st.has_bloodmark {
+        status_flags.push("Unrevealed Bloodmark".to_string());
+    }
+    if st.abyss_mark == 1 {
+        status_flags.push("Abyssal Mark (Prefix)".to_string());
+    } else if st.abyss_mark == 2 {
+        status_flags.push("Abyssal Mark (Suffix)".to_string());
+    }
+    if st.locks & LOCK_PREFIXES != 0 {
+        status_flags.push("Prefixes Locked".to_string());
+    }
+    if st.locks & LOCK_SUFFIXES != 0 {
+        status_flags.push("Suffixes Locked".to_string());
+    }
+
+    (
+        rarity,
+        st.filled_p(),
+        pool.max_prefixes,
+        st.filled_s(),
+        pool.max_suffixes,
+        mod_tags,
+        status_flags,
+    )
+}
+
+fn visible_state_key(st: &CraftState) -> (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8) {
+    let rarity_code = match st.rarity {
+        ItemRarity::Normal => 0,
+        ItemRarity::Magic => 1,
+        ItemRarity::Rare => 2,
+    };
+    let desec_code = match st.desecrated {
+        DesecratedSlot::None => 0,
+        DesecratedSlot::Target(i) => 10 + i,
+        DesecratedSlot::BlockedTarget { idx, .. } => 30 + idx,
+        DesecratedSlot::JunkPrefix { .. } => 1,
+        DesecratedSlot::JunkSuffix { .. } => 2,
+    };
+    let craft_code = match st.crafted {
+        CraftedSlot::None => 0,
+        CraftedSlot::Target(i) => 10 + i,
+        CraftedSlot::BlockedTarget { idx, .. } => 30 + idx,
+        CraftedSlot::JunkPrefix { .. } => 1,
+        CraftedSlot::JunkSuffix { .. } => 2,
+    };
+    (
+        rarity_code,
+        st.target_mask,
+        st.blocked_target_mask,
+        st.fractured.target_mask,
+        st.fractured.junk_p * 4 + st.fractured.junk_s,
+        st.filled_p(),
+        st.filled_s(),
+        desec_code,
+        craft_code,
+        st.abyss_mark * 8 + u8::from(st.has_bloodmark) * 4 + st.forgemark_p + st.forgemark_s,
+        st.locks,
+    )
+}
+
 fn extract_playbook(
     graph: &MdpGraph,
     policy: &[Option<usize>],
@@ -1334,7 +1517,7 @@ fn extract_playbook(
 
     let max_hits = pool.goal.targets.len();
     let mut selected: Vec<usize> = Vec::new();
-    let per_milestone = (max_rows / (max_hits.max(1))).max(3);
+    let per_milestone = (max_rows / (max_hits.max(1))).clamp(4, 6);
     for hits in 0..max_hits {
         let mut group: Vec<usize> = reachable_order
             .iter()
@@ -1343,15 +1526,28 @@ fn extract_playbook(
             .collect();
         group.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
 
+        // Deduplicate internal Whittling/Homogenising tracking bits (`lowP/lowS`, `jtags`)
+        // when the human-visible item state and recommended action are identical.
+        let mut seen_vis_action: HashSet<(
+            (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8),
+            &str,
+        )> = HashSet::new();
         let mut seen_actions: HashSet<&str> = HashSet::new();
+        let mut seen_target_action: HashSet<(u8, u8, &str)> = HashSet::new();
         let mut added = 0usize;
+
         if hits == pool.goal.target_hits(&graph.states[graph.start_id]) {
             selected.push(graph.start_id);
             if let Some(ai) = policy[graph.start_id] {
-                seen_actions.insert(graph.actions[graph.start_id][ai].name.as_str());
+                let act_name = graph.actions[graph.start_id][ai].name.as_str();
+                let st = &graph.states[graph.start_id];
+                seen_actions.insert(act_name);
+                seen_vis_action.insert((visible_state_key(st), act_name));
+                seen_target_action.insert((st.target_mask, st.blocked_target_mask, act_name));
             }
             added += 1;
         }
+        // Pass 1: one representative per distinct optimal action in this phase
         for &sid in &group {
             if added >= per_milestone || selected.len() >= max_rows {
                 break;
@@ -1362,16 +1558,48 @@ fn extract_playbook(
             let act_name = policy[sid]
                 .map(|ai| graph.actions[sid][ai].name.as_str())
                 .unwrap_or("");
+            let st = &graph.states[sid];
+            let vkey = visible_state_key(st);
             if seen_actions.insert(act_name) {
+                seen_vis_action.insert((vkey, act_name));
+                seen_target_action.insert((st.target_mask, st.blocked_target_mask, act_name));
                 selected.push(sid);
                 added += 1;
             }
         }
+        // Pass 2: distinct target/blocked combinations using a different or same action
         for &sid in &group {
             if added >= per_milestone || selected.len() >= max_rows {
                 break;
             }
-            if !selected.contains(&sid) {
+            if selected.contains(&sid) {
+                continue;
+            }
+            let act_name = policy[sid]
+                .map(|ai| graph.actions[sid][ai].name.as_str())
+                .unwrap_or("");
+            let st = &graph.states[sid];
+            let vkey = visible_state_key(st);
+            if seen_target_action.insert((st.target_mask, st.blocked_target_mask, act_name))
+                && seen_vis_action.insert((vkey, act_name))
+            {
+                selected.push(sid);
+                added += 1;
+            }
+        }
+        // Pass 3: distinct visible affix shapes (never duplicate lowP/lowS internal states)
+        for &sid in &group {
+            if added >= per_milestone || selected.len() >= max_rows {
+                break;
+            }
+            if selected.contains(&sid) {
+                continue;
+            }
+            let act_name = policy[sid]
+                .map(|ai| graph.actions[sid][ai].name.as_str())
+                .unwrap_or("");
+            let vkey = visible_state_key(&graph.states[sid]);
+            if seen_vis_action.insert((vkey, act_name)) {
                 selected.push(sid);
                 added += 1;
             }
@@ -1412,24 +1640,36 @@ fn extract_playbook(
         let note = if p_self > 0.05 {
             let avg_tries = 1.0 / (1.0 - p_self);
             format!(
-                "repeat ~{avg_tries:.1}x (avg {:.2}{unit} to leave)",
+                "Repeat ~{avg_tries:.1}x on avg (~{:.2}{unit} to advance)",
                 avg_tries * act.cost
             )
         } else if matches!(act.transition, IndexedTransition::ChoiceRevealWithReroll(_)) {
-            "3-choice reveal + 1 reroll (optimal stop)".to_string()
+            "Pick best of 3 options (reroll once if all miss)".to_string()
         } else if matches!(act.transition, IndexedTransition::ChoiceReveal(_)) {
-            "3-choice reveal (pick min EV)".to_string()
+            "Pick best of 3 options at Well of Souls".to_string()
         } else {
-            format!("cost {:.3}{unit}", act.cost)
+            format!("Single click ({:.2}{unit})", act.cost)
         };
 
+        let st = &graph.states[sid];
+        let (rarity, filled_p, max_p, filled_s, max_s, mod_tags, status_flags) =
+            describe_state_structured(st, pool);
+
         rows.push(PlaybookRow {
-            milestone_hits: pool.goal.target_hits(&graph.states[sid]),
-            state_label: graph.states[sid].describe_with_cap(
+            milestone_hits: pool.goal.target_hits(st),
+            state_label: st.describe_with_cap(
                 &pool.goal.targets,
                 pool.max_prefixes,
                 pool.max_suffixes,
             ),
+            is_start: sid == graph.start_id,
+            rarity,
+            filled_p,
+            max_p,
+            filled_s,
+            max_s,
+            mod_tags,
+            status_flags,
             remaining_ev: values[sid],
             remaining_ev_formatted: prices.format_multi_currency(values[sid]),
             action_name: act.name.clone(),
@@ -1455,7 +1695,9 @@ fn extract_flip_arbitrage(
 
     let mut best_finish_suffixes = f64::INFINITY;
     let mut best_finish_prefixes = f64::INFINITY;
-    let mut best_by_sig: HashMap<(u8, u8, u8, u8), usize> = HashMap::new();
+    // Deduplicate trade-snipe profiles by (target_mask, fractured_target_mask, has_open_prefix, has_open_suffix)
+    // so we surface genuinely distinct bases to search on PoE2 Trade instead of 6 identical junk-suffix counts.
+    let mut best_by_sig: HashMap<(u8, u8, bool, bool), usize> = HashMap::new();
 
     for (sid, st) in graph.states.iter().enumerate() {
         if graph.is_goal[sid] || !values[sid].is_finite() {
@@ -1477,12 +1719,17 @@ fn extract_flip_arbitrage(
             }
         }
         let hits = pool.goal.target_hits(st);
-        if hits >= 1 && !st.has_unrevealed_marks() && v < optimal_from_scratch_ev {
+        let savings = optimal_from_scratch_ev - v;
+        if hits >= 1
+            && st.blocked_target_mask == 0
+            && !st.has_unrevealed_marks()
+            && savings > 0.05
+        {
             let sig = (
                 st.target_mask,
                 st.fractured.target_mask,
-                st.filled_p(),
-                st.filled_s(),
+                st.open_p_for_cap(pool.max_prefixes) > 0,
+                st.open_s_for_cap(pool.max_suffixes) > 0,
             );
             best_by_sig
                 .entry(sig)
@@ -1501,33 +1748,28 @@ fn extract_flip_arbitrage(
                 let r = best_finish_suffixes / best_finish_prefixes.max(1e-6);
                 (
                     "Suffixes".to_string(),
-                    "Buy Completed Suffixes -> Craft Prefixes".to_string(),
+                    "Buy Finished Suffixes → Craft Prefixes".to_string(),
                     r,
                     format!(
-                        "Suffixes are {r:.1}x harder to finish ({:.2}d vs {:.2}d) — snipe cheap bases with good Suffixes & trash Prefixes!",
-                        best_finish_suffixes, best_finish_prefixes
+                        "Suffixes are {r:.1}× harder to roll than Prefixes. Search PoE2 Trade for bases with your target Suffixes already done (even with dead Prefixes) and finish Prefixes yourself."
                     ),
                 )
             } else if best_finish_prefixes > best_finish_suffixes * 1.05 {
                 let r = best_finish_prefixes / best_finish_suffixes.max(1e-6);
                 (
                     "Prefixes".to_string(),
-                    "Buy Completed Prefixes -> Craft Suffixes".to_string(),
+                    "Buy Finished Prefixes → Craft Suffixes".to_string(),
                     r,
                     format!(
-                        "Prefixes are {r:.1}x harder to finish ({:.2}d vs {:.2}d) — snipe cheap bases with good Prefixes & trash Suffixes!",
-                        best_finish_prefixes, best_finish_suffixes
+                        "Prefixes are {r:.1}× harder to roll than Suffixes. Search PoE2 Trade for bases with your target Prefixes already done (even with dead Suffixes) and finish Suffixes yourself."
                     ),
                 )
             } else {
                 (
                     "Balanced".to_string(),
-                    "Either side (roughly equal completion cost)".to_string(),
+                    "Either Side Works (Balanced Difficulty)".to_string(),
                     1.0,
-                    format!(
-                        "Prefixes ({:.2}d) and Suffixes ({:.2}d) have similar completion EV.",
-                        best_finish_prefixes, best_finish_suffixes
-                    ),
+                    "Prefixes and Suffixes cost roughly the same to finish — snipe whichever half is priced cheaper on PoE2 Trade.".to_string(),
                 )
             };
         Some(SideCompletionAnalysis {
@@ -1545,22 +1787,43 @@ fn extract_flip_arbitrage(
     let mut flip_ids: Vec<usize> = best_by_sig.into_values().collect();
     flip_ids.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
 
+    let total_targets = pool.goal.targets.len();
     let flip_opportunities: Vec<FlipOpportunityRow> = flip_ids
         .into_iter()
-        .take(12)
+        .take(8)
         .map(|sid| {
             let st = &graph.states[sid];
             let v = values[sid];
+            let hits = pool.goal.target_hits(st);
             let act_name = policy[sid]
                 .map(|ai| graph.actions[sid][ai].name.clone())
                 .unwrap_or_else(|| "—".to_string());
+            let (_, filled_p, max_p, filled_s, max_s, mod_tags, status_flags) =
+                describe_state_structured(st, pool);
+            let category_badge = if req_p != 0 && (st.target_mask & req_p) == req_p && (st.target_mask & req_s) != req_s {
+                "Prefixes Done".to_string()
+            } else if req_s != 0 && (st.target_mask & req_s) == req_s && (st.target_mask & req_p) != req_p {
+                "Suffixes Done".to_string()
+            } else if st.fractured.target_mask != 0 && hits == 1 {
+                "Fractured Base".to_string()
+            } else {
+                format!("{hits}/{total_targets} Targets")
+            };
             FlipOpportunityRow {
                 state_label: st.describe_with_cap(
                     &pool.goal.targets,
                     pool.max_prefixes,
                     pool.max_suffixes,
                 ),
-                hits: pool.goal.target_hits(st),
+                hits,
+                total_targets,
+                category_badge,
+                filled_p,
+                max_p,
+                filled_s,
+                max_s,
+                mod_tags,
+                status_flags,
                 has_fractured_target: st.fractured.target_mask != 0,
                 remaining_craft_ev: v,
                 remaining_craft_ev_formatted: prices.format_multi_currency(v),
