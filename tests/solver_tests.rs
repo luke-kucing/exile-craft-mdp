@@ -2758,6 +2758,7 @@ fn test_catalysing_exaltation_flip_arbitrage_and_mdp_cache() {
             max_policy_rows: 16,
             include_analytics: true,
             max_states_override: Some(8_000),
+            solver_mode: None,
         })
         .unwrap();
     let sa = solve_resp
@@ -2813,4 +2814,197 @@ fn test_catalysing_exaltation_flip_arbitrage_and_mdp_cache() {
         !after_price_update.cache_hit,
         "updating prices must invalidate the MDP cache"
     );
+}
+
+/// 35. Regression guard: Full PoE2 1.0.0 weight coverage — zero `w <= 1` placeholder distortion
+///     across ALL released craftable bases (gear, jewels, flasks, charms, tablets), Desecrated
+///     Well of Souls pools, and Bloodforged (`domain == "conquerors"`) pools, while preserving
+///     exact CraftOfExile Bow prefix baseline (`44,755`) and deduplicating synthetic overlays.
+#[test]
+fn test_poe2_1_0_full_weight_coverage_zero_placeholders() {
+    let live_dir = std::path::Path::new("data/live/repoe");
+    if !live_dir.join("mods.json").exists() {
+        return; // skip cleanly if live RePoE hasn't been synced
+    }
+    let ds = RepoeDataset::load(live_dir, None).unwrap();
+
+    // 1. Representative bases across all major PoE2 1.0.0 craftable slots must have ZERO `w <= 1`
+    //    spawnable mods (both regular and desecrated/bloodforged)!
+    let key_bases = [
+        "Gemini Bow",
+        "Vile Robe",
+        "Solar Amulet",
+        "Breach Ring",
+        "Sirenscale Gloves",
+        "Siphoning Wand",
+        "Kamasan Tiara",
+        "Thawing Charm",
+        "Ultimate Life Flask",
+        "Ultimate Mana Flask",
+        "Ritual Tablet",
+        "Breach Tablet",
+        "Ruby",
+        "Time-Lost Ruby",
+    ];
+    for bname in key_bases {
+        let base = ds
+            .find_base(bname)
+            .unwrap_or_else(|e| panic!("missing base '{bname}': {e}"));
+        let mods = ds.mods_for_base(base, 100, true);
+        let regular_count = mods
+            .iter()
+            .filter(|m| !m.is_essence_only && !m.is_desecrated && !m.is_bloodforged)
+            .count();
+        assert!(
+            regular_count > 0,
+            "base '{bname}' should have spawnable regular mods"
+        );
+        let placeholders: Vec<&str> = mods
+            .iter()
+            .filter(|m| !m.is_essence_only && m.weight <= 1)
+            .map(|m| m.id.as_str())
+            .collect();
+        assert!(
+            placeholders.is_empty(),
+            "base '{bname}' has placeholder w<=1 mods: {placeholders:?}"
+        );
+    }
+
+    // 2. Also sweep EVERY released craftable item class (`item`, `misc`, `flask`, `tablet`)
+    //    to guarantee 0 `w <= 1` mods on Shields, Sceptres, Daggers, TrapTools, Crossbows, etc.
+    let mut classes_checked = 0usize;
+    let mut seen_classes = std::collections::HashSet::new();
+    let mut bases_sorted: Vec<_> = ds.base_items.values().collect();
+    bases_sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    for base in bases_sorted {
+        if base.release_state.as_deref() != Some("released") {
+            continue;
+        }
+        if !matches!(
+            base.domain.as_str(),
+            "item" | "misc" | "flask" | "tablet"
+        ) {
+            continue;
+        }
+        let mods = ds.mods_for_base(base, 100, true);
+        let bad: Vec<&str> = mods
+            .iter()
+            .filter(|m| !m.is_essence_only && m.weight <= 1)
+            .map(|m| m.id.as_str())
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "released base '{}' ({}/{}) has placeholder w<=1 mods: {:?}",
+            base.name,
+            base.domain,
+            base.item_class,
+            &bad[..bad.len().min(5)]
+        );
+        if seen_classes.insert((base.domain.clone(), base.item_class.clone())) {
+            classes_checked += 1;
+        }
+    }
+    assert!(
+        classes_checked >= 35,
+        "expected >=35 released craftable classes audited, got {classes_checked}"
+    );
+
+    // 3. Exact CraftOfExile Bow prefix baseline MUST NOT regress (44,755)!
+    let gemini = ds.find_base("Gemini Bow").unwrap();
+    let bow_mods = ds.mods_for_base(gemini, 100, true);
+    let bow_prefix_total: u32 = bow_mods
+        .iter()
+        .filter(|m| {
+            !m.is_essence_only
+                && !m.is_desecrated
+                && !m.is_bloodforged
+                && m.side == AffixSide::Prefix
+        })
+        .map(|m| m.weight)
+        .sum();
+    assert_eq!(
+        bow_prefix_total, 44_755,
+        "Gemini Bow CraftOfExile prefix total weight regressed: expected 44755, got {bow_prefix_total}"
+    );
+
+    // 4. Desecrated Well of Souls exclusive pool share MUST be realistic (10%-45%), never 0.02%!
+    for (bname, side) in [
+        ("Gemini Bow", AffixSide::Prefix),
+        ("Vile Robe", AffixSide::Suffix),
+        ("Solar Amulet", AffixSide::Suffix),
+        ("Sirenscale Gloves", AffixSide::Suffix),
+    ] {
+        let base = ds.find_base(bname).unwrap();
+        let mods = ds.mods_for_base(base, 100, true);
+        let reg_w: u64 = mods
+            .iter()
+            .filter(|m| !m.is_essence_only && !m.is_desecrated && !m.is_bloodforged && m.side == side)
+            .map(|m| m.weight as u64)
+            .sum();
+        let des_w: u64 = mods
+            .iter()
+            .filter(|m| m.is_desecrated && m.side == side)
+            .map(|m| {
+                assert!(
+                    m.weight >= 50,
+                    "desecrated mod '{}' on '{bname}' has placeholder weight {}",
+                    m.id,
+                    m.weight
+                );
+                m.weight as u64
+            })
+            .sum();
+        assert!(des_w > 0, "expected desecrated mods on '{bname}' {side:?}");
+        let share = des_w as f64 / (reg_w + des_w) as f64;
+        assert!(
+            (0.10..=0.45).contains(&share),
+            "Well of Souls exclusive desecrated share on '{bname}' {side:?} should be 10%-45%, got {:.2}%",
+            share * 100.0
+        );
+    }
+
+    // 5. Bloodforged (`domain == "conquerors"`) pool must have real weights (>=50) and ZERO
+    //    duplicate synthetic `Bloodforged*Overlay` entries when native RePoE conquerors mods exist!
+    assert!(
+        !ds.raw_mods.contains_key("BloodforgedHauntedOverlay"),
+        "native RePoE conquerors dataset must NOT inject duplicate BloodforgedHauntedOverlay"
+    );
+    let gloves = ds.find_base("Sirenscale Gloves").unwrap();
+    let glove_bf: Vec<_> = ds
+        .mods_for_base(gloves, 100, true)
+        .into_iter()
+        .filter(|m| m.is_bloodforged)
+        .collect();
+    assert!(
+        glove_bf.len() >= 4,
+        "expected >=4 native Bloodforged mods on Sirenscale Gloves, got {}",
+        glove_bf.len()
+    );
+    assert!(
+        glove_bf.iter().all(|m| m.weight >= 50),
+        "all Bloodforged mods must have calibrated weights >= 50"
+    );
+    assert!(
+        glove_bf
+            .iter()
+            .any(|m| m.id == "ConquerorsGlovesApplyHauntedOnBlind1"),
+        "expected native ConquerorsGlovesApplyHauntedOnBlind1 on Sirenscale Gloves"
+    );
+
+    // 6. Ritual Tablet weights must be empirically calibrated (`of Prayers` rarer than `of Omens`).
+    let ritual_base = ds.find_base("Ritual Tablet").unwrap();
+    let ritual_mods = ds.mods_for_base(ritual_base, 100, false);
+    let w_prayers = ritual_mods
+        .iter()
+        .find(|m| m.id == "TowerRitualAdditionalReroll")
+        .expect("TowerRitualAdditionalReroll")
+        .weight;
+    let w_omens = ritual_mods
+        .iter()
+        .find(|m| m.id == "TowerRitualOmenChance")
+        .expect("TowerRitualOmenChance")
+        .weight;
+    assert_eq!(w_prayers, 100, "of Prayers must be rare chase weight 100");
+    assert_eq!(w_omens, 600, "of Omens must be calibrated weight 600");
+    assert!(w_prayers < w_omens);
 }

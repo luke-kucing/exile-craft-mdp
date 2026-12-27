@@ -356,12 +356,23 @@ impl RepoeDataset {
             HashMap::new()
         };
 
+        // Normalize PoE2 1.0.0 `domain == "conquerors"` / `"bloodforged"` mods so `is_bloodforged`
+        // is consistently set on native upstream RePoE datasets as well as sample/overlay datasets.
+        for m in raw_mods.values_mut() {
+            if m.domain == "conquerors" || m.domain == "bloodforged" {
+                m.is_bloodforged = true;
+            }
+        }
+
         // When loading a large upstream RePoE dataset that lacks 1.0.0 Essences or Bloodforged pools
         // (e.g. `data/live/repoe`), automatically merge our curated PoE2 1.0.0 overlays if present!
-        let has_bloodforged = raw_mods
+        // Never inject synthetic `Bloodforged*Overlay` placeholders when the dataset already provides
+        // the real PoE2 1.0.0 `domain == "conquerors"` / `"bloodforged"` pool (prevents duplicate
+        // Haunted / Crit Cull / Impale entries and weight-scale distortion).
+        let has_native_bloodforged = raw_mods
             .values()
-            .any(|m| m.is_bloodforged || m.domain == "bloodforged");
-        if raw_mods.len() > 500 && (essences.is_empty() || !has_bloodforged) {
+            .any(|m| m.is_bloodforged || m.domain == "bloodforged" || m.domain == "conquerors");
+        if raw_mods.len() > 500 && (essences.is_empty() || !has_native_bloodforged) {
             let overlay_roots = [
                 repoe_dir.to_path_buf(),
                 repoe_dir.join("../overlays"),
@@ -376,6 +387,11 @@ impl RepoeDataset {
                         && let Ok(ov_mods) = serde_json::from_str::<HashMap<String, RawMod>>(&txt)
                     {
                         for (k, v) in ov_mods {
+                            if has_native_bloodforged
+                                && (v.is_bloodforged || v.domain == "bloodforged")
+                            {
+                                continue;
+                            }
                             raw_mods.entry(k).or_insert(v);
                         }
                     }

@@ -28,7 +28,8 @@ use crate::engine::state::{
 };
 use crate::solver::analytics::{ActionUsage, analyze_policy};
 use crate::solver::graph::{IndexedTransition, MdpGraph};
-use crate::solver::policy_iteration::solve_policy_iteration;
+use crate::solver::lao_star::solve_lao_star;
+use crate::solver::policy_iteration::{PolicySolution, solve_policy_iteration};
 use crate::solver::profiler::{PolicyProfile, profile_budget_policy, profile_stationary_policy};
 use crate::solver::risk::{solve_budget_survival, solve_risk_averse};
 use crate::solver::validator::{
@@ -123,10 +124,16 @@ pub struct SolveRequest {
     pub include_analytics: bool,
     #[serde(default)]
     pub max_states_override: Option<usize>,
+    #[serde(default)]
+    pub solver_mode: Option<String>,
 }
 
 fn default_playbook_rows() -> usize {
     24
+}
+
+fn default_solver_engine() -> String {
+    "bfs".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +147,12 @@ pub struct BuyInEntrySummary {
     pub edges: usize,
     #[serde(default)]
     pub state_capped: bool,
+    #[serde(default = "default_solver_engine")]
+    pub solver_engine: String,
+    #[serde(default)]
+    pub expanded_states: usize,
+    #[serde(default)]
+    pub envelope_states: Option<usize>,
     pub first_action: String,
 }
 
@@ -525,6 +538,97 @@ struct PriceState {
 struct CachedPolicy {
     graph: MdpGraph,
     values: Vec<f64>,
+}
+
+struct SolvedMdp {
+    graph: MdpGraph,
+    solution: PolicySolution,
+    hit_state_cap: bool,
+    solver_engine: &'static str,
+    expanded_states: usize,
+    envelope_states: Option<usize>,
+}
+
+fn solve_bfs(
+    pool: &ModPool,
+    engine: &ActionEngine,
+    start_state: CraftState,
+    max_states: Option<usize>,
+) -> Result<SolvedMdp> {
+    let graph = MdpGraph::build_with_limit(pool, engine, start_state, max_states);
+    let solution = solve_policy_iteration(&graph)?;
+    let expanded_states = graph.num_states();
+    let hit_state_cap = max_states.map_or(false, |cap| expanded_states >= cap);
+    Ok(SolvedMdp {
+        graph,
+        solution,
+        hit_state_cap,
+        solver_engine: "bfs",
+        expanded_states,
+        envelope_states: None,
+    })
+}
+
+fn solve_lao(
+    pool: &ModPool,
+    engine: &ActionEngine,
+    start_state: CraftState,
+    max_states: Option<usize>,
+) -> Result<SolvedMdp> {
+    let res = solve_lao_star(pool, engine, start_state, max_states)?;
+    Ok(SolvedMdp {
+        graph: res.graph,
+        solution: res.solution,
+        hit_state_cap: res.hit_state_cap,
+        solver_engine: "lao_star",
+        expanded_states: res.expanded_states,
+        envelope_states: Some(res.envelope_states),
+    })
+}
+
+/// Smart MDP solver dispatch supporting `"auto"` (default), `"lao_star"`, and `"bfs"`.
+///
+/// - `"auto"`: uses Heuristic-Steered LAO* directly for complex (`>= 3` target clause / group)
+///   crafts (with graceful fallback to BFS if LAO* returns `Err`). For `<= 2` target crafts, runs
+///   exact BFS first and automatically re-solves with LAO* if BFS hits `max_states`, keeping
+///   whichever solution yields lower finite `start_cost`.
+fn solve_mdp_with_mode(
+    pool: &ModPool,
+    engine: &ActionEngine,
+    start_state: CraftState,
+    max_states: Option<usize>,
+    mode: Option<&str>,
+) -> Result<SolvedMdp> {
+    let normalized = mode.unwrap_or("auto").trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "bfs" => solve_bfs(pool, engine, start_state, max_states),
+        "lao_star" | "laostar" | "lao*" => solve_lao(pool, engine, start_state, max_states),
+        "auto" | "" => {
+            let target_complexity =
+                pool.goal.required_mask.count_ones() + pool.goal.at_least_masks.len() as u32;
+            if target_complexity >= 3 {
+                match solve_lao(pool, engine, start_state, max_states) {
+                    Ok(lao) => Ok(lao),
+                    Err(_) => solve_bfs(pool, engine, start_state, max_states),
+                }
+            } else {
+                let bfs = solve_bfs(pool, engine, start_state, max_states)?;
+                if bfs.hit_state_cap {
+                    if let Ok(lao) = solve_lao(pool, engine, start_state, max_states) {
+                        let bfs_cost = bfs.solution.start_cost(&bfs.graph);
+                        let lao_cost = lao.solution.start_cost(&lao.graph);
+                        if lao_cost.is_finite() && (!bfs_cost.is_finite() || lao_cost < bfs_cost) {
+                            return Ok(lao);
+                        }
+                    }
+                }
+                Ok(bfs)
+            }
+        }
+        other => anyhow::bail!(
+            "invalid solver_mode '{other}': expected 'auto', 'lao_star', or 'bfs'"
+        ),
+    }
 }
 
 /// Thread-safe application service shared by both the local Axum web server and Tauri v2 desktop/overlay app.
@@ -1078,25 +1182,29 @@ impl CraftService {
         struct BaseResult {
             base: BuyInBase,
             engine: ActionEngine,
-            graph: MdpGraph,
-            sol: crate::solver::policy_iteration::PolicySolution,
+            solved: SolvedMdp,
             total_expected: f64,
         }
 
+        let solver_mode = req.solver_mode.as_deref();
         let mut evaluated: Vec<BaseResult> = bases
             .into_par_iter()
             .map(|b| -> Result<BaseResult> {
                 let start_state = pool.state_from_buy_in_base(&b, &spec, track_w, track_h)?;
                 let engine =
                     ActionEngine::new(&dataset, &pool, &spec, prices.clone(), start_state, b.cost);
-                let graph = MdpGraph::build(&pool, &engine, start_state);
-                let sol = solve_policy_iteration(&graph)?;
-                let total_expected = b.cost + sol.start_cost(&graph);
+                let solved = solve_mdp_with_mode(
+                    &pool,
+                    &engine,
+                    start_state,
+                    spec.risk.max_states,
+                    solver_mode,
+                )?;
+                let total_expected = b.cost + solved.solution.start_cost(&solved.graph);
                 Ok(BaseResult {
                     base: b,
                     engine,
-                    graph,
-                    sol,
+                    solved,
                     total_expected,
                 })
             })
@@ -1108,21 +1216,21 @@ impl CraftService {
         let budget = req.budget.or(spec.risk.budget);
         let rollouts = spec.risk.monte_carlo_rollouts.min(10_000);
         let rn_prof = profile_stationary_policy(
-            &best.graph,
-            &best.sol.policy,
-            &best.sol.values,
+            &best.solved.graph,
+            &best.solved.solution.policy,
+            &best.solved.solution.values,
             rollouts,
             budget.map(|b| (b - best.base.cost).max(0.0)),
             42,
         );
 
         let ra_sol = solve_risk_averse(
-            &best.graph,
+            &best.solved.graph,
             spec.risk.risk_aversion_lambda,
-            &best.sol.values,
+            &best.solved.solution.values,
         );
         let ra_prof = profile_stationary_policy(
-            &best.graph,
+            &best.solved.graph,
             &ra_sol.policy,
             &ra_sol.certainty_equiv,
             rollouts,
@@ -1135,24 +1243,25 @@ impl CraftService {
         if let Some(total_b) = budget {
             let craft_b = (total_b - best.base.cost).max(0.0);
             if craft_b > 0.0 {
-                let b_sol = solve_budget_survival(&best.graph, craft_b, spec.risk.budget_buckets);
-                let b_prof = profile_budget_policy(&best.graph, &b_sol, rollouts, 44);
-                budget_dp_prob_opt = Some(b_sol.start_survival_prob(&best.graph));
+                let b_sol =
+                    solve_budget_survival(&best.solved.graph, craft_b, spec.risk.budget_buckets);
+                let b_prof = profile_budget_policy(&best.solved.graph, &b_sol, rollouts, 44);
+                budget_dp_prob_opt = Some(b_sol.start_survival_prob(&best.solved.graph));
                 budget_prof_opt = Some(b_prof);
             }
         }
 
         let playbook = extract_playbook(
-            &best.graph,
-            &best.sol.policy,
-            &best.sol.values,
+            &best.solved.graph,
+            &best.solved.solution.policy,
+            &best.solved.solution.values,
             &pool,
             &prices,
             req.max_policy_rows,
         );
 
         let (shopping_list, cost_by_milestone, expected_steps) = if req.include_analytics {
-            let analytics = analyze_policy(&best.graph, &best.sol, &pool);
+            let analytics = analyze_policy(&best.solved.graph, &best.solved.solution, &pool);
             let denom = analytics.total_attributed_cost.max(1e-12);
             let total_targets = pool.goal.targets.len();
             let milestones = analytics
@@ -1175,30 +1284,33 @@ impl CraftService {
             (Vec::new(), Vec::new(), None)
         };
 
-        let state_cap = spec.risk.max_states;
         let entries = evaluated
             .iter()
             .map(|r| BuyInEntrySummary {
                 name: r.base.name.clone(),
                 buy_cost: r.base.cost,
-                craft_ev: r.sol.start_cost(&r.graph),
+                craft_ev: r.solved.solution.start_cost(&r.solved.graph),
                 total_ev: r.total_expected,
                 total_ev_formatted: prices.format_multi_currency(r.total_expected),
-                states: r.graph.num_states(),
-                edges: r.graph.num_edges(),
-                state_capped: state_cap.map_or(false, |cap| r.graph.num_states() >= cap),
+                states: r.solved.graph.num_states(),
+                edges: r.solved.graph.num_edges(),
+                state_capped: r.solved.hit_state_cap,
+                solver_engine: r.solved.solver_engine.to_string(),
+                expanded_states: r.solved.expanded_states,
+                envelope_states: r.solved.envelope_states,
                 first_action: r
-                    .sol
-                    .start_action_name(&r.graph)
+                    .solved
+                    .solution
+                    .start_action_name(&r.solved.graph)
                     .unwrap_or("GOAL")
                     .to_string(),
             })
             .collect();
 
         let (side_analysis, flip_opportunities) = extract_flip_arbitrage(
-            &best.graph,
-            &best.sol.policy,
-            &best.sol.values,
+            &best.solved.graph,
+            &best.solved.solution.policy,
+            &best.solved.solution.values,
             &pool,
             &prices,
             best.total_expected,
@@ -1217,7 +1329,7 @@ impl CraftService {
             entries,
             optimal_entry: best.base.name.clone(),
             optimal_buy_cost: best.base.cost,
-            optimal_craft_ev: best.sol.start_cost(&best.graph),
+            optimal_craft_ev: best.solved.solution.start_cost(&best.solved.graph),
             optimal_total_ev: best.total_expected,
             optimal_total_ev_formatted: prices.format_multi_currency(best.total_expected),
             risk_neutral: rn_prof,
@@ -1273,57 +1385,16 @@ impl CraftService {
         );
 
         let warnings = engine.price_warnings(&pool);
-        let pv = self.price_version.load(Ordering::Relaxed);
-        let spec_key = serde_json::to_string(&spec).unwrap_or_default();
-        let base_cache_key = format!("{pv}|{resolved_dir}|{spec_key}");
-        let state_cache_key = format!("{base_cache_key}|{abs_state:?}");
-
         // 1. Check sub-10ms MDP value-vector cache: first the full-craft graph from `restart_state`,
         //    then a state-specific cached graph (for unreachable/exotic fractured states).
-        let cached_opt: Option<Arc<CachedPolicy>> = {
-            let cache = self.policy_cache.read().unwrap();
-            cache
-                .get(&base_cache_key)
-                .filter(|c| c.graph.state_to_id.contains_key(&abs_state))
-                .cloned()
-                .or_else(|| cache.get(&state_cache_key).cloned())
-        };
-
-        let (cached_pol, cache_hit) = if let Some(hit) = cached_opt {
-            (hit, true)
-        } else {
-            let base_entry = {
-                let g = MdpGraph::build(&pool, &engine, restart_state);
-                let s = solve_policy_iteration(&g)?;
-                Arc::new(CachedPolicy {
-                    graph: g,
-                    values: s.values,
-                })
-            };
-            {
-                let mut cache = self.policy_cache.write().unwrap();
-                if cache.len() >= 24 {
-                    cache.clear();
-                }
-                cache.insert(base_cache_key.clone(), Arc::clone(&base_entry));
-            }
-            if base_entry.graph.state_to_id.contains_key(&abs_state) {
-                (base_entry, false)
-            } else {
-                let g = MdpGraph::build(&pool, &engine, abs_state);
-                let s = solve_policy_iteration(&g)?;
-                let st_entry = Arc::new(CachedPolicy {
-                    graph: g,
-                    values: s.values,
-                });
-                let mut cache = self.policy_cache.write().unwrap();
-                if cache.len() >= 24 {
-                    cache.clear();
-                }
-                cache.insert(state_cache_key, Arc::clone(&st_entry));
-                (st_entry, false)
-            }
-        };
+        let (cached_pol, cache_hit) = self.get_or_solve_cached_policy(
+            &spec,
+            &resolved_dir,
+            &pool,
+            &engine,
+            restart_state,
+            abs_state,
+        )?;
 
         let advice = advise_exact_next_action(
             &item,
@@ -1430,12 +1501,12 @@ impl CraftService {
                             start,
                             b.cost,
                         );
-                        let g = MdpGraph::build(&pool, &eng, start);
-                        let s = solve_policy_iteration(&g)?;
-                        let tot = b.cost + s.start_cost(&g);
+                        let solved =
+                            solve_mdp_with_mode(&pool, &eng, start, spec.risk.max_states, None)?;
+                        let tot = b.cost + solved.solution.start_cost(&solved.graph);
                         if tot < best_total {
                             best_total = tot;
-                            best_tuple = Some((b, eng, g, s));
+                            best_tuple = Some((b, eng, solved.graph, solved.solution));
                         }
                     }
                     let (best_base, best_eng, graph, sol) =
@@ -1554,11 +1625,11 @@ impl CraftService {
         }
 
         let base_entry = {
-            let g = MdpGraph::build(pool, engine, restart_state);
-            let s = solve_policy_iteration(&g)?;
+            let solved =
+                solve_mdp_with_mode(pool, engine, restart_state, spec.risk.max_states, None)?;
             Arc::new(CachedPolicy {
-                graph: g,
-                values: s.values,
+                graph: solved.graph,
+                values: solved.solution.values,
             })
         };
         {
@@ -1571,11 +1642,11 @@ impl CraftService {
         if base_entry.graph.state_to_id.contains_key(&abs_state) {
             Ok((base_entry, false))
         } else {
-            let g = MdpGraph::build(pool, engine, abs_state);
-            let s = solve_policy_iteration(&g)?;
+            let solved =
+                solve_mdp_with_mode(pool, engine, abs_state, spec.risk.max_states, None)?;
             let st_entry = Arc::new(CachedPolicy {
-                graph: g,
-                values: s.values,
+                graph: solved.graph,
+                values: solved.solution.values,
             });
             let mut cache = self.policy_cache.write().unwrap();
             if cache.len() >= 24 {

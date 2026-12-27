@@ -17,6 +17,7 @@ import type {
   ProfitScanResponse,
   ProfitScanTarget,
   SolveResponse,
+  SolverMode,
   StateModTag,
   TradeSearchResponse,
 } from "../types";
@@ -105,6 +106,7 @@ export const api = {
     max_policy_rows?: number;
     include_analytics?: boolean;
     max_states_override?: number;
+    solver_mode?: SolverMode;
   }): Promise<SolveResponse> {
     const req = {
       spec: params.spec,
@@ -113,6 +115,7 @@ export const api = {
       max_policy_rows: params.max_policy_rows ?? 24,
       include_analytics: params.include_analytics ?? true,
       max_states_override: params.max_states_override ?? null,
+      solver_mode: params.solver_mode ?? "auto",
     };
     if (isTauriDesktop()) return invoke<SolveResponse>("solve_craft", { req });
     return httpJson<SolveResponse>("/api/solve", {

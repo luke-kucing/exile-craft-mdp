@@ -25,12 +25,14 @@ import type {
   AffixSide,
   BaseItemCatalogEntry,
   BaseModsResponse,
+  BuyInEntrySummary,
   CraftSpec,
   FlipOpportunityRow,
   PlaybookRow,
   PresetSummary,
   PriceSnapshot,
   SolveResponse,
+  SolverMode,
   StateModTag,
   TradeSearchResponse,
 } from "../types";
@@ -210,6 +212,7 @@ export function VisualPlannerTab({
   const [goalNote, setGoalNote] = useState<string | null>(null);
   const [compilingGoal, setCompilingGoal] = useState(false);
   const [methodMode, setMethodMode] = useState<"auto" | "budget" | "full">("auto");
+  const [solverMode, setSolverMode] = useState<SolverMode>("auto");
   const [showAdvancedMethods, setShowAdvancedMethods] = useState(false);
 
   const [showToml, setShowToml] = useState(false);
@@ -506,6 +509,7 @@ export function VisualPlannerTab({
             max_policy_rows: 24,
             include_analytics: true,
             max_states_override: Number.isFinite(capNum) && capNum >= 1000 ? capNum : undefined,
+            solver_mode: solverMode,
           });
           setSolution(resp);
           setTargetSellPrice((resp.optimal_total_ev * 1.25).toFixed(1));
@@ -557,6 +561,7 @@ export function VisualPlannerTab({
         max_policy_rows: 24,
         include_analytics: true,
         max_states_override: Number.isFinite(capNum) && capNum >= 1000 ? capNum : undefined,
+        solver_mode: solverMode,
       });
       setSolution(resp);
       setTradeLinks({});
@@ -1220,6 +1225,51 @@ export function VisualPlannerTab({
                   </div>
                 </div>
               )}
+
+              <div
+                style={{
+                  marginTop: 10,
+                  paddingTop: 8,
+                  borderTop: "1px solid var(--border)",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>
+                  Solver:
+                </span>
+                {(
+                  [
+                    {
+                      id: "auto",
+                      label: "Auto",
+                      tip: "LAO* for 3+ target or capped crafts; exact BFS for small crafts",
+                    },
+                    {
+                      id: "lao_star",
+                      label: "LAO*",
+                      tip: "Always run Heuristic-Steered LAO* SSP solver",
+                    },
+                    {
+                      id: "bfs",
+                      label: "BFS",
+                      tip: "Always run breadth-first graph expansion + Policy Iteration",
+                    },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    className={`chip ${solverMode === opt.id ? "on" : ""}`}
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    title={opt.tip}
+                    onClick={() => setSolverMode(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -1327,8 +1377,39 @@ export function VisualPlannerTab({
               </div>
               <div className="kpi">
                 <div className="kpi-label">Solve Time</div>
-                <div className="kpi-value num" style={{ color: "var(--good)" }}>
-                  {solution.solve_ms.toFixed(0)} ms
+                <div
+                  className="kpi-value num"
+                  style={{
+                    color: "var(--good)",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>{solution.solve_ms.toFixed(0)} ms</span>
+                  {(() => {
+                    const activeEntry: BuyInEntrySummary | undefined = solution.entries[0];
+                    if (!activeEntry) return null;
+                    const isLao = activeEntry.solver_engine === "lao_star";
+                    const label = isLao
+                      ? activeEntry.envelope_states != null
+                        ? `LAO* · ${activeEntry.envelope_states.toLocaleString()} env / ${activeEntry.states.toLocaleString()} states`
+                        : `LAO* · ${activeEntry.states.toLocaleString()} states`
+                      : `BFS · ${activeEntry.states.toLocaleString()} states`;
+                    const title = isLao
+                      ? `Heuristic-Steered LAO* SSP solver (${(activeEntry.expanded_states ?? activeEntry.states).toLocaleString()} expanded, ${activeEntry.envelope_states?.toLocaleString() ?? "?"} optimal envelope, ${activeEntry.states.toLocaleString()} closed graph states)`
+                      : `Exact BFS + Policy Iteration (${activeEntry.states.toLocaleString()} states)`;
+                    return (
+                      <span
+                        className={`badge num ${isLao ? "badge-crafted" : "badge-tier"}`}
+                        style={{ fontSize: 10, padding: "1px 6px", fontWeight: 600 }}
+                        title={title}
+                      >
+                        {label}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div className="kpi-sub" title={solution.goal}>
                   {solution.pruned_methods && solution.pruned_methods.length > 0 ? (
@@ -1754,7 +1835,22 @@ export function VisualPlannerTab({
                             {formatMulti(e.total_ev, prices)}
                           </td>
                           <td className="num" style={{ color: "var(--muted)" }}>
-                            {e.states.toLocaleString()}
+                            <span
+                              className={`badge ${
+                                e.solver_engine === "lao_star" ? "badge-crafted" : "badge-tier"
+                              }`}
+                              style={{ marginRight: 6, fontSize: 10, padding: "1px 5px" }}
+                              title={
+                                e.solver_engine === "lao_star"
+                                  ? `LAO* (${(e.expanded_states ?? e.states).toLocaleString()} expanded · ${e.envelope_states?.toLocaleString() ?? "?"} env / ${e.states.toLocaleString()} states)`
+                                  : `BFS (${e.states.toLocaleString()} states)`
+                              }
+                            >
+                              {e.solver_engine === "lao_star" ? "LAO*" : "BFS"}
+                            </span>
+                            {e.solver_engine === "lao_star" && e.envelope_states != null
+                              ? `${e.envelope_states.toLocaleString()} env / ${e.states.toLocaleString()}`
+                              : e.states.toLocaleString()}
                             {e.state_capped && (
                               <button
                                 className="badge"

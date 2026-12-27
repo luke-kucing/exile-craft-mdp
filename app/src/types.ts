@@ -1,6 +1,7 @@
 export type GameMode = "poe1" | "poe2";
 export type AffixSide = "prefix" | "suffix";
 export type ItemRarity = "normal" | "magic" | "rare";
+export type SolverMode = "auto" | "lao_star" | "bfs";
 
 export interface ExchangeRates {
   source?: string;
@@ -165,6 +166,9 @@ export interface BuyInEntrySummary {
   states: number;
   edges: number;
   state_capped?: boolean;
+  solver_engine?: string;
+  expanded_states?: number;
+  envelope_states?: number | null;
   first_action: string;
 }
 

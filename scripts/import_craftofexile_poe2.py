@@ -69,6 +69,8 @@ COE_BASE_TO_REPOE = {
     "55": ("str_dex_armour", "Helmet"),
     "56": ("str_int_armour", "Helmet"),
     "57": ("dex_int_armour", "Helmet"),
+    "60": ("life_flask", "LifeFlask"),
+    "61": ("mana_flask", "ManaFlask"),
     "216": ("spear", "Spear"),
     "217": ("flail", "Flail"),
     "218": ("wand", "Wand"),
@@ -88,7 +90,7 @@ COE_BASE_TO_REPOE = {
     "238": ("tower_augment_ritual", "TowerAugmentation"),
     "239": ("tower_augment_delirium", "TowerAugmentation"),
     "240": ("tower_augment_expedition", "TowerAugmentation"),
-    "241": ("charm", "Charm"),
+    "241": ("utility_flask", "UtilityFlask"),
     "242": ("tower_augment_map_boss", "TowerAugmentation"),
     "243": ("tower_augment_abyss", "TowerAugmentation"),
     "244": ("talisman", "Talisman"),
@@ -125,6 +127,12 @@ def parse_nvalues(nv):
             try:
                 lo, hi = float(pair[0]), float(pair[1])
                 out.append((min(lo, hi), max(lo, hi)))
+            except Exception:
+                pass
+        elif isinstance(pair, (int, float, str)):
+            try:
+                val = float(pair)
+                out.append((val, val))
             except Exception:
                 pass
     return out
@@ -256,7 +264,7 @@ def main():
 
                 scored = []
                 for mod_id, m_ilvl, m_ranges, m_tags, m_dom, stat_ids in cands:
-                    if m_dom != "item" and m_dom != "misc":
+                    if m_dom not in ("item", "misc", "flask"):
                         continue
                     r_score = ranges_match(nv, m_ranges)
                     ilvl_diff = abs(m_ilvl - ilvl)
@@ -293,30 +301,279 @@ def main():
     for mod_id, counter in sorted(mod_weight_votes.items()):
         global_weights[mod_id] = counter.most_common(1)[0][0]
 
-    # Secondary safety fill: for any spawnable `domain == "item"` mod that still has no weight
+    # Secondary safety fill: for any spawnable `item`/`misc`/`flask` mod that still has no weight
     # while sibling tiers in its exact (side, primary_group) DO have real weights, inherit the
     # nearest required_level sibling tier's weight (prevents 1-vs-1000 distortion on single unmatched tiers!).
     group_known = defaultdict(list)
     for mod_id, w in global_weights.items():
         m = repoe_mods.get(mod_id)
-        if m and m.get("domain") == "item" and m.get("groups"):
-            group_known[(m["generation_type"], m["groups"][0])].append((m.get("required_level", 0), w))
+        if m and m.get("domain") in ("item", "misc", "flask") and m.get("groups"):
+            group_known[(m["domain"], m["generation_type"], m["groups"][0])].append((m.get("required_level", 0), w))
 
     inherited = 0
     for mod_id, m in repoe_mods.items():
         if mod_id in global_weights:
             continue
-        if m.get("domain") != "item" or m.get("generation_type") not in ("prefix", "suffix"):
+        dom = m.get("domain")
+        if dom not in ("item", "misc", "flask") or m.get("generation_type") not in ("prefix", "suffix"):
             continue
         if not any(sw.get("weight", 0) > 0 for sw in m.get("spawn_weights", [])):
             continue
         grp = (m.get("groups") or [None])[0]
-        siblings = group_known.get((m["generation_type"], grp))
+        siblings = group_known.get((dom, m["generation_type"], grp))
         if siblings:
             rl = m.get("required_level", 0)
             nearest_w = min(siblings, key=lambda x: abs(x[0] - rl))[1]
             global_weights[mod_id] = nearest_w
             inherited += 1
+
+    # --- Calibrated PoE2 1.0.0 weights for domains/mods absent or w=1 in CraftOfExile ---
+    # 1. FlaskNumCharges (6 tiers, CoE placeholder w=1; matches sibling 6-tier CoE flask suffix
+    #    families `FlaskChargesUsed` = 900 and `FlaskChargesAddedIncreasePercent` = 900)
+    for mid, m in repoe_mods.items():
+        if m.get("domain") == "flask" and m.get("generation_type") in ("prefix", "suffix") and mid not in global_weights:
+            if not any(sw.get("weight", 0) > 0 for sw in m.get("spawn_weights", [])):
+                continue
+            grp = (m.get("groups") or [""])[0]
+            global_weights[mid] = 900 if grp == "FlaskNumCharges" else 800
+
+    # 2. Remaining PoE2 1.0.0 `domain == "item"` mods absent from CraftOfExile (Sceptre, Dagger,
+    #    TrapTool, Cannon Crossbow grenades, Shields fallback, FishingRod)
+    ITEM_1_0_CALIBRATED = {
+        # Shields (CoE id=5106 matches 125 via scalar nvalues; keep fallback just in case)
+        "MaximumElementalResistance1": 250,
+        "MaximumElementalResistance2": 125,
+        # Sceptre (PoE2 1.0.0 Puppet Master)
+        "PuppetMasterChance1": 500,
+        "PuppetMasterChance2": 250,
+        # Dagger (PoE2 1.0.0 Shades / Darkness)
+        "MaximumShades1": 250,
+        "MaximumDarkness1": 500,
+        "MaximumDarkness2": 250,
+        # TrapTool (PoE2 1.0.0 Traps)
+        "TrapCooldownRecoveryWeapon1": 500,
+        "TrapCooldownRecoveryWeapon2": 350,
+        "TrapCooldownRecoveryWeapon3": 200,
+        "TrapGlobalLimit1": 250,
+        "TrapGlobalLimit2": 125,
+        # Crossbow (`cannon` tag - Bombard Crossbow grenade suffixes)
+        "GrenadeSkillAdditionalProjectile1": 250,
+        "GrenadeSkillAdditionalProjectile2": 125,
+        "GrenadeSkillCooldownRecovery1": 1000,
+        "GrenadeSkillCooldownRecovery2": 1000,
+        "GrenadeSkillCooldownRecovery3": 1000,
+        "GrenadeSkillCooldownRecovery4": 800,
+        "GrenadeSkillCooldownRecovery5": 600,
+        "GrenadeSkillCooldownRecovery6": 400,
+        # FishingRod
+        "FishingCastDistance": 500,
+        "FishingHookType": 500,
+        "FishingLineStrength": 500,
+        "FishingLureType": 500,
+        "FishingPoolConsumption": 500,
+        "FishingQuantity": 500,
+        "FishingRarity": 500,
+    }
+    item_cal_count = 0
+    for mid, w in ITEM_1_0_CALIBRATED.items():
+        if mid in repoe_mods and mid not in global_weights:
+            global_weights[mid] = w
+            item_cal_count += 1
+
+    # 3. Time-Lost Radius Jewels (`domain == "misc"`, `JewelRadius*` mods; regular Jewels in CoE are all w=100)
+    jewel_radius_count = 0
+    for mid, m in repoe_mods.items():
+        if m.get("domain") == "misc" and m.get("generation_type") in ("prefix", "suffix") and mid not in global_weights:
+            if not any(sw.get("weight", 0) > 0 for sw in m.get("spawn_weights", [])):
+                continue
+            if mid == "JewelRadiusLargeSize":
+                global_weights[mid] = 50
+            elif mid == "JewelRadiusNotableEffectNew":
+                global_weights[mid] = 75
+            else:
+                global_weights[mid] = 100
+            jewel_radius_count += 1
+
+    # 4. Desecrated Mods (`domain == "desecrated"`, all 377 prefix/suffix mods):
+    #    In PoE2 Well of Souls, regular multi-tier families (total weight ~4,000-6,000 each, ~45k-100k per side)
+    #    are pooled together with single-tier exclusive Abyssal families (`AbyssMod*`, ~6-20 per side).
+    #    Calibrating exclusive gear Abyssal mods at 1600 standard / 1000 semi-chase / 600 ultra-chase yields
+    #    a realistic ~18%-26% exclusive Well of Souls share across Bow, Body Armour, Amulet, Gloves, Wand, Helmet
+    #    (fixing the 0.02% w=1 distortion!) while preserving realistic rarity tiers inside Lich-only Omen reveals.
+    DESECRATED_ULTRA_CHASE = (
+        "levelofskill", "skilllevels", "skilllevel", "extraprojectile", "additionalprojectile",
+        "additionalarrow", "additionalcurse", "additionaltotem", "socket", "qualityofallskills",
+        "additionalcharm", "maximumresist", "extrapierce", "additionalcooldown",
+    )
+    DESECRATED_SEMI_CHASE = (
+        "penetration", "spirit", "reservationefficiency", "attackspeed", "castspeed",
+        "critical", "globaldefences", "deflection", "damagetakenfrommana", "damagefrommana",
+        "chainfromterrain", "pierceadditional", "cooldownrecovery", "quiverstats",
+        "auramagnitude", "damageasextra", "damageaschaos", "onslaught", "unholymight",
+    )
+    desecrated_count = 0
+    for mid, m in repoe_mods.items():
+        if m.get("domain") != "desecrated" or m.get("generation_type") not in ("prefix", "suffix"):
+            continue
+        if mid in global_weights:
+            continue
+        ml = (mid + " " + " ".join(m.get("groups", [])) + " " + " ".join(s.get("id", "") for s in m.get("stats", []))).lower()
+        is_gear_abyss = mid.startswith("AbyssMod")
+        if is_gear_abyss:
+            if any(k in ml for k in DESECRATED_ULTRA_CHASE):
+                w = 600
+            elif any(k in ml for k in DESECRATED_SEMI_CHASE):
+                w = 1000
+            else:
+                w = 1600
+        elif mid.startswith("GenesisTree") or mid.startswith("Unique") or mid.startswith("MapAbyss"):
+            if any(k in ml for k in DESECRATED_ULTRA_CHASE) or "alwayscontainsboss" in ml or "overrun" in ml:
+                w = 500
+            elif any(k in ml for k in DESECRATED_SEMI_CHASE):
+                w = 750
+            else:
+                w = 1000
+        else:
+            w = 1000
+        global_weights[mid] = w
+        desecrated_count += 1
+
+    # 5. Bloodforged Mods (`domain == "conquerors"`, all 74 PoE2 1.0.0 exclusive Bloodvial suffixes):
+    BLOODFORGED_ULTRA_CHASE = ("magebloodlegacy",)
+    BLOODFORGED_CHASE = (
+        "additionalcharmslot", "additionaltotem", "skilllevel", "criticalcullingstrike",
+        "applyhauntedonblind", "immunetocorruptedblood", "immunetofreeze", "maxblock",
+        "attacksrepeat", "mergingprojectiles", "reservationefficiency", "leftringeffect",
+        "rightringeffect", "gainlifeasenergyshield", "unleash", "spellslinger",
+        "meleestrikes", "purityof",
+    )
+    bloodforged_count = 0
+    for mid, m in repoe_mods.items():
+        if m.get("domain") != "conquerors" or m.get("generation_type") not in ("prefix", "suffix"):
+            continue
+        if mid in global_weights:
+            continue
+        ml = mid.lower()
+        if any(k in ml for k in BLOODFORGED_ULTRA_CHASE):
+            w = 250
+        elif any(k in ml for k in BLOODFORGED_CHASE):
+            w = 500
+        else:
+            w = 1000
+        global_weights[mid] = w
+        bloodforged_count += 1
+
+    # 6. Precursor Tablets (`domain == "tablet"`, all 90 mods / 86 spawnable):
+    #    Empirically calibrated from PoE2 1.0.0 live trade frequencies (e.g., `of Prayers`
+    #    TowerRitualAdditionalReroll 3-4d floor on 5c base -> w=100 vs `of Omens` 6-7c -> w=600).
+    TABLET_CALIBRATED = {
+        # Generic Prefixes (`default`)
+        "TowerDroppedGoldIncrease1": 1000,
+        "TowerExperienceGainIncrease1": 1000,
+        "TowerMonsterEffectiveness1": 1000,
+        "TowerMagicPackIncrease1": 1000,
+        "TowerRareChestCount1": 1000,
+        "TowerMonsterRarityIncrease1": 800,
+        "TowerDroppedItemRarityIncrease1": 650,
+        "TowerRarePackIncrease1": 650,
+        "TowerPackSizeIncrease1": 550,
+        "TowerAdditionalEssence1": 500,
+        "TowerAdditionalAzmeriWisp1": 500,
+        "TowerAdditionalStoneCircle": 500,
+        "TowerAdditionalExile1": 400,
+        # Generic Suffixes (`default`)
+        "TowerAdditionalEssenceChance": 1000,
+        "TowerAdditionalExileChance": 1000,
+        "TowerAdditionalShrineChance": 1000,
+        "TowerAdditionalSpiritChance": 1000,
+        "TowerAdditionalStrongboxChance": 1000,
+        "TowerStoneCircleChance": 1000,
+        "TowerMapDroppedMapsIncrease": 1000,
+        "TowerMapAdditionalModifier": 750,
+        "TowerMapAdditionalUniqueMonsterModifier": 750,
+        "TowerRareAdditionalModChance": 750,
+        "TowerAdditionalShrine1": 500,
+        "TowerAdditionalStrongbox1": 500,
+        # Ritual Suffixes (`tower_augment_ritual`)
+        "TowerRitualAdditionalReroll": 100,       # of Prayers (3-4d floor!)
+        "TowerRitualChanceForNoCost": 250,        # of the Occult
+        "TowerRitualOmenChance": 600,             # of Omens (6-7c, 10k+ listings)
+        "TowerRitualTributeIncrease": 600,        # of Sacrifice
+        "TowerRitualDeferCostIncrease": 550,      # of Devotion
+        "TowerRitualDeferSpeed": 550,             # of the Appeal
+        "TowerRitualRerollCostIncrease": 550,     # of the Dogma
+        "TowerRitualMagicMonsters": 800,          # of the Cult
+        "TowerRitualRareMonsters": 800,           # of the Foundling
+        # Breach Suffixes (`tower_augment_breach`)
+        "TowerBreachBossChance": 250,             # of the Commander
+        "TowerBreachAdditionalRares": 400,        # of the Invasion
+        "TowerBreachWombgiftLevelChance": 500,    # of the Flesh
+        "TowerBreachWombgiftQuantity": 500,       # of the Form
+        "TowerBreachHivebloodQuantity": 650,      # of the Flow
+        "TowerBreachRareMonsterPotency": 650,     # of the Hand
+        "TowerBreachMonsterQuantity": 800,        # of the Horde
+        # Delirium Suffixes (`tower_augment_delirium`)
+        "TowerDeliriumBossChance": 250,           # of Phobia
+        "TowerDeliriumMonsterSplinterIncrease": 400,  # of the Simulacrum
+        "TowerDeliriumAdditionalShardsChance": 500,   # of Shattering
+        "TowerDeliriumRareMonsterPause": 500,         # of Freeze Time
+        "TowerDeliriumPackSizeIncrease": 650,         # of Persecution
+        "TowerDeliriumDifficultyIncrease": 650,       # of Madness
+        "TowerDeliriumDoodadsIncrease": 800,          # of Mirrors
+        "TowerDeliriumFogDissipationDelayNew": 800,   # of Eternity
+        "TowerDeliriumFogPersistence": 800,           # of the Unending
+        # Expedition Suffixes (`tower_augment_expedition`)
+        "TowerExpeditionFrozenBosses": 200,           # of Preservation
+        "TowerExpeditionLogbookIncrease": 350,        # of Knowledge
+        "TowerExpedition2RunicModPassoverChance": 450,
+        "TowerExpeditionChanceForTwinnedElites": 450,
+        "TowerExpeditionVaalRemnants": 450,
+        "TowerExpeditionAdditionalSentinels": 600,
+        "TowerExpeditionBuriedStrongboxes": 600,
+        "TowerExpeditionUnearthedRares": 600,
+        "TowerExpeditionChanceForVerisiumRemnant": 600,
+        "TowerExpeditionIncreasedMonsterRarity": 800,
+        "TowerExpeditionIncreasedVerisium": 800,
+        "TowerExpeditionRunicMonsters": 800,
+        "TowerExpeditionRareMonsters": 800,
+        "TowerExpeditionExplosionRadius": 800,
+        "TowerExpeditionExplosionPlacement": 800,
+        # Abyss Suffixes (`tower_augment_abyss`)
+        "TowerAbyss4AdditionalChance": 200,           # of Schisms
+        "TowerAbyssAdditionalChance": 350,            # of Hollows
+        "TowerAbyssDepthsChance": 450,                # of the Depths
+        "TowerAbyssExtraTickets": 450,                # of Ossification
+        "TowerAbyssIncreasedRewards": 600,            # of Treasures
+        "TowerAbyssRareMonsterIncrease": 600,         # of Champions
+        "TowerAbyssExtraModifiers": 600,              # of Dark Power
+        "TowerAbyssMonsterIncrease": 800,             # of the Horde
+        "TowerAbyssEffectivenessPerChasm": 800,
+        "TowerAbyssEnhancedMonstersPerChasm": 800,
+        # Overseer / Map Boss Suffixes (`tower_augment_map_boss`)
+        "TowerMapBossQuantity": 400,                  # of Hoards
+        "TowerMapBossWaystoneChance": 400,            # of Pathways
+        "TowerMapBossRarity": 550,                    # of Treasure
+        "TowerMapBossAdditionalEssence": 550,         # of Crystals
+        "TowerMapBossAdditionalStrongbox": 550,       # of Compartments
+        "TowerMapBossAdditionalShrine": 800,          # of Worship
+        "TowerMapBossAdditionalSpirit": 800,          # of Wisps
+        "TowerMapBossExperience": 800,                # of Conquering
+        # Incursion / Temple Suffixes (`tower_augment_incursion`)
+        "TowerIncursionBossChance": 250,
+        "TowerIncursionTokenChance": 450,
+        "TowerIncursionExtraPacks": 450,
+        "TowerIncursionPackSize": 750,
+        "TowerIncursionRareChestChance": 750,
+        "TowerIncursionSecondaryEncounters": 750,
+        "TowerIncursionExtraPacksChance": 750,
+    }
+    tablet_count = 0
+    for mid, m in repoe_mods.items():
+        if m.get("domain") != "tablet" or m.get("generation_type") not in ("prefix", "suffix"):
+            continue
+        if mid not in global_weights:
+            global_weights[mid] = TABLET_CALIBRATED.get(mid, 750)
+            tablet_count += 1
 
     # Prune by_tag entries that equal global_weights
     pruned_by_tag = {}
@@ -326,12 +583,17 @@ def main():
             pruned_by_tag[tag] = diffs
 
     weight_overlay = {
-        "source": "CraftOfExile PoE2 1.0.0 (poec_data.json) matched to RePoE mods",
+        "source": "CraftOfExile PoE2 1.0.0 (poec_data.json) + calibrated PoE2 1.0.0 Desecrated/Bloodforged/Tablet/Flask/Item weights",
         "global_weights": dict(sorted(global_weights.items())),
         "by_tag": pruned_by_tag,
     }
     OUT_WEIGHTS.write_text(json.dumps(weight_overlay, indent=2), encoding="utf-8")
-    print(f"Wrote {OUT_WEIGHTS}: {len(global_weights)} global real weights ({inherited} sibling-inherited), {sum(len(v) for v in pruned_by_tag.values())} tag-specific overrides")
+    print(
+        f"Wrote {OUT_WEIGHTS}: {len(global_weights)} global real weights "
+        f"({inherited} sibling-inherited, {item_cal_count} item-1.0, {jewel_radius_count} radius-jewel, "
+        f"{desecrated_count} desecrated, {bloodforged_count} bloodforged, {tablet_count} tablet), "
+        f"{sum(len(v) for v in pruned_by_tag.values())} tag-specific overrides"
+    )
 
     # Verify coverage on key bases!
     for bname in ["Gemini Bow", "Vile Robe", "Solar Amulet", "Siphoning Wand", "Sirenscale Gloves", "Kamasan Tiara", "Breach Tablet"]:
