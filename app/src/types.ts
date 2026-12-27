@@ -364,6 +364,14 @@ export interface TradeSearchResponse {
   mapped_filters: string[];
 }
 
+export interface CompileGoalResponse {
+  title: string;
+  spec: CraftSpec;
+  repoe_dir: string;
+  explanation: string;
+  estimated_output: string;
+}
+
 export interface ProfitScanTarget {
   preset_id: string;
   sell_price: number;

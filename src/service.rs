@@ -12,7 +12,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::data::repoe::{AffixSide, ExchangeRates, ModStat, PriceTable, RepoeDataset};
-use crate::data::spec::{BuyInBase, CraftSpec, CraftingMethod, GameMode, ItemRarity};
+use crate::data::spec::{
+    AtLeastGroup, BuyInBase, CraftSpec, CraftingMethod, GameMode, GoalSpec, ItemRarity, RiskSpec,
+    TargetClause,
+};
 use crate::data::sync::{PriceSource, load_or_fetch_live_prices};
 use crate::engine::actions::ActionEngine;
 use crate::engine::clipboard::{
@@ -432,6 +435,26 @@ pub struct EmulateAutoRunResponse {
     pub action_counts: BTreeMap<String, usize>,
     pub recent_log: Vec<String>,
     pub advice: Vec<NextActionAdvice>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CompileGoalRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub current_base: Option<String>,
+    #[serde(default)]
+    pub ilvl: Option<u32>,
+    #[serde(default)]
+    pub method_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CompileGoalResponse {
+    pub title: String,
+    pub spec: CraftSpec,
+    pub repoe_dir: String,
+    pub explanation: String,
+    pub estimated_output: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -992,7 +1015,16 @@ impl CraftService {
         // Put special/interesting mods and high-signal groups in readable order: Prefix then Suffix, alpha.
         groups.sort_by(|a, b| a.side.cmp(&b.side).then_with(|| a.group.cmp(&b.group)));
 
-        let mut essences: Vec<String> = ds.essences.values().map(|e| e.name.clone()).collect();
+        let mut essences: Vec<String> = ds
+            .essences
+            .values()
+            .filter(|e| {
+                e.mods.contains_key(&base.item_class)
+                    || e.mods.contains_key("default")
+                    || e.mods.is_empty()
+            })
+            .map(|e| e.name.clone())
+            .collect();
         essences.sort();
         essences.dedup();
 
@@ -2036,6 +2068,333 @@ impl CraftService {
         })
     }
 
+    pub fn compile_natural_goal(&self, req: &CompileGoalRequest) -> Result<CompileGoalResponse> {
+        let prompt = req.prompt.trim();
+        if prompt.is_empty() {
+            return Err(anyhow!("Enter a craft goal like \"800 pdps mace\" or \"ring with 100 life rarity 75 ele res\""));
+        }
+        let lo = prompt.to_ascii_lowercase();
+        let ilvl = req.ilvl.unwrap_or(82).clamp(65, 100);
+
+        // Load full live RePoE dataset first
+        let live_dir = self.root_dir.join("data/live/repoe");
+        let (resolved_dir, ds) = if live_dir.is_dir() {
+            ("data/live/repoe".to_string(), self.load_dataset(&live_dir)?)
+        } else if let Some(cb) = req.current_base.as_deref() {
+            self.resolve_dataset_for_base(cb, None)?
+        } else {
+            return Err(anyhow!("No RePoE dataset available"));
+        };
+
+        // 1. Detect desired item class & pick best released base
+        let (target_class, prefer_es, explicit_base_opt) = detect_base_class_from_prompt(&lo);
+        let chosen_base = if let Some(eb) = explicit_base_opt {
+            ds.find_base(eb).ok()
+        } else if let Some(cls) = target_class {
+            pick_best_base_in_class(&ds, cls, prefer_es)
+        } else if let Some(cb) = req.current_base.as_deref() {
+            ds.find_base(cb).ok()
+        } else {
+            None
+        }
+        .ok_or_else(|| {
+            anyhow!(
+                "Could not infer a base item from '{prompt}'. Mention an item type like mace, bow, ring, amulet, chest, gloves, boots, helmet, or wand."
+            )
+        })?;
+
+        let mods_on_base = ds.mods_for_base(chosen_base, ilvl, false);
+        let mut all_of: Vec<TargetClause> = Vec::new();
+        let mut at_least_groups: Vec<AtLeastGroup> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        let mut est_parts: Vec<String> = Vec::new();
+
+        // 2. Check for pDPS target (e.g. "800 pdps mace", "600pdps bow")
+        if let Some(target_pdps) = extract_number_before(&lo, &["pdps", "phys dps", "physical dps"]) {
+            let (pmin, pmax, aps) = base_weapon_stats(chosen_base);
+            if pmax <= 0.0 {
+                return Err(anyhow!("'{}' is not a physical weapon base", chosen_base.name));
+            }
+            let base_pdps = ((pmin + pmax) / 2.0) * aps;
+            let (clauses, est_pdps, summary) =
+                compile_pdps_goal(target_pdps, pmin, pmax, aps, &mods_on_base)?;
+            all_of.extend(clauses);
+            notes.push(format!(
+                "{} ({:.1} base pDPS) · {}",
+                chosen_base.name, base_pdps, summary
+            ));
+            est_parts.push(format!("~{est_pdps:.0} pDPS (w/ 20% qual + 2× Iron Runes)"));
+        }
+
+        // 3. Check for ES target (e.g. "700 es chest", "400 es helmet")
+        if let Some(target_es) = extract_number_before(&lo, &["es", "energy shield"]) {
+            let base_es = base_es_stat(chosen_base);
+            if base_es > 0.0 {
+                let (clauses, est_es, summary) = compile_es_goal(target_es, base_es, &mods_on_base)?;
+                all_of.extend(clauses);
+                notes.push(format!(
+                    "{} ({:.0} base ES) · {}",
+                    chosen_base.name, base_es, summary
+                ));
+                est_parts.push(format!("~{est_es:.0} ES (w/ 20% qual)"));
+            } else if let Some(t) = pick_tier_for_group(&mods_on_base, "EnergyShieldPercent", AffixSide::Prefix, 1) {
+                all_of.push(t);
+                notes.push("% Energy Shield ≤T1".to_string());
+            }
+        }
+
+        // 4. Individual stat clauses: Life, Mana, Rarity, Ele Res, Fire/Cold/Light/Chaos Res, Spirit, Skill Levels, Cast/Attack Speed, MS, Crit
+        if let Some(life_min) = extract_number_before(&lo, &["life", "hp", "max life"]) {
+            if let Some((clause, tier_desc)) =
+                pick_tier_meeting_value(&mods_on_base, "IncreasedLife", AffixSide::Prefix, life_min as i64)
+            {
+                all_of.push(clause);
+                notes.push(format!("Life ≥ {life_min:.0} ({tier_desc})"));
+                est_parts.push(format!("{life_min:.0}+ Life"));
+            }
+        } else if lo.contains("life") && !lo.contains("leech") {
+            if let Some(c) = pick_tier_for_group(&mods_on_base, "IncreasedLife", AffixSide::Prefix, 2) {
+                all_of.push(c);
+                notes.push("Life ≤T2".to_string());
+            }
+        }
+
+        if let Some(mana_min) = extract_number_before(&lo, &["mana"]) {
+            if let Some((clause, tier_desc)) =
+                pick_tier_meeting_value(&mods_on_base, "IncreasedMana", AffixSide::Prefix, mana_min as i64)
+            {
+                all_of.push(clause);
+                notes.push(format!("Mana ≥ {mana_min:.0} ({tier_desc})"));
+                est_parts.push(format!("{mana_min:.0}+ Mana"));
+            }
+        }
+
+        // Rarity (supports Prefix OR Suffix on Rings/Amulets/Helmets!)
+        if lo.contains("rarity") || lo.contains("iir") {
+            let rar_min = extract_number_before(&lo, &["rarity", "iir"]).unwrap_or(14.0) as i64;
+            let mut rar_opts = Vec::new();
+            if let Some((c, _)) = pick_tier_meeting_value(&mods_on_base, "ItemFoundRarityIncreasePrefix", AffixSide::Prefix, rar_min) {
+                rar_opts.push(c);
+            }
+            if let Some((c, _)) = pick_tier_meeting_value(&mods_on_base, "ItemFoundRarityIncrease", AffixSide::Suffix, rar_min) {
+                rar_opts.push(c);
+            }
+            if rar_opts.len() >= 2 {
+                at_least_groups.push(AtLeastGroup { k: 1, of: rar_opts });
+                notes.push("Item Rarity (Prefix or Suffix ≤T2)".to_string());
+                est_parts.push("Item Rarity".to_string());
+            } else if let Some(one) = rar_opts.into_iter().next() {
+                all_of.push(one);
+                notes.push("Item Rarity".to_string());
+                est_parts.push("Item Rarity".to_string());
+            }
+        }
+
+        // Total Elemental Resistance (e.g. "75 ele res" -> ANY 2 of Fire/Cold/Lightning meeting ~38% each!)
+        if let Some(ele_res) = extract_number_before(&lo, &["ele res", "elemental res", "total res", "res"]) {
+            if !lo.contains("chaos res") || lo.contains("ele res") || lo.contains("elemental res") {
+                let single_max = max_roll_in_group(&mods_on_base, "FireResistance", AffixSide::Suffix).unwrap_or(45) as f64;
+                let k = if ele_res > single_max * 1.95 {
+                    3usize
+                } else if ele_res > single_max * 0.98 {
+                    2usize
+                } else {
+                    1usize
+                };
+                let per_mod = (ele_res / k as f64).ceil() as i64;
+                let mut res_opts = Vec::new();
+                let mut tier_lbl = String::new();
+                for grp in ["FireResistance", "ColdResistance", "LightningResistance"] {
+                    if let Some((c, lbl)) = pick_tier_meeting_value(&mods_on_base, grp, AffixSide::Suffix, per_mod) {
+                        tier_lbl = lbl;
+                        res_opts.push(c);
+                    }
+                }
+                if res_opts.len() >= k {
+                    at_least_groups.push(AtLeastGroup { k, of: res_opts });
+                    notes.push(format!("{ele_res:.0}% Ele Res → Any {k} of Fire/Cold/Light ({tier_lbl})"));
+                    est_parts.push(format!("{ele_res:.0}%+ Ele Res"));
+                }
+            }
+        }
+
+        // Specific resistances
+        for (kw, grp, label) in [
+            ("chaos res", "ChaosResistance", "Chaos Res"),
+            ("fire res", "FireResistance", "Fire Res"),
+            ("cold res", "ColdResistance", "Cold Res"),
+            ("lightning res", "LightningResistance", "Lightning Res"),
+        ] {
+            if lo.contains(kw) {
+                let target_v = extract_number_before(&lo, &[kw]).unwrap_or(20.0) as i64;
+                if let Some((c, lbl)) = pick_tier_meeting_value(&mods_on_base, grp, AffixSide::Suffix, target_v) {
+                    if !all_of.iter().any(|x| x.group == grp) {
+                        all_of.push(c);
+                        notes.push(format!("{label} ({lbl})"));
+                        est_parts.push(format!("{target_v}%+ {label}"));
+                    }
+                }
+            }
+        }
+
+        // Spirit
+        if lo.contains("spirit") {
+            let sp_min = extract_number_before(&lo, &["spirit"]).unwrap_or(40.0) as i64;
+            if let Some((c, lbl)) = pick_tier_meeting_value(&mods_on_base, "BaseSpirit", AffixSide::Prefix, sp_min) {
+                all_of.push(c);
+                notes.push(format!("Spirit ({lbl})"));
+                est_parts.push(format!("{sp_min}+ Spirit"));
+            }
+        }
+
+        // +Skill Levels
+        if lo.contains("spell") && (lo.contains("+3") || lo.contains("+2") || lo.contains("skill") || lo.contains("level")) {
+            let side = if chosen_base.item_class == "Wand" || chosen_base.item_class == "Staff" {
+                AffixSide::Prefix
+            } else {
+                AffixSide::Suffix
+            };
+            if let Some(c) = pick_tier_for_group(&mods_on_base, "IncreaseSocketedGemLevel", side, 1) {
+                all_of.push(c);
+                notes.push("+ Skill Gem Levels ≤T1".to_string());
+                est_parts.push("+Skill Levels".to_string());
+            }
+        }
+
+        // Cast Speed / Attack Speed / Movement Speed
+        if lo.contains("cast speed") {
+            if let Some(c) = pick_tier_for_group(&mods_on_base, "IncreasedCastSpeed", AffixSide::Suffix, 2) {
+                all_of.push(c);
+                notes.push("Cast Speed ≤T2".to_string());
+                est_parts.push("Cast Speed".to_string());
+            }
+        }
+        if lo.contains("attack speed") && !all_of.iter().any(|x| x.group == "IncreasedAttackSpeed") {
+            if let Some(c) = pick_tier_for_group(&mods_on_base, "IncreasedAttackSpeed", AffixSide::Suffix, 2) {
+                all_of.push(c);
+                notes.push("Attack Speed ≤T2".to_string());
+                est_parts.push("Attack Speed".to_string());
+            }
+        }
+        if lo.contains("movement speed") || lo.contains("move speed") || lo.contains(" ms") {
+            let ms_min = extract_number_before(&lo, &["movement speed", "move speed", "ms"]).unwrap_or(30.0) as i64;
+            if let Some((c, lbl)) = pick_tier_meeting_value(&mods_on_base, "MovementVelocity", AffixSide::Prefix, ms_min) {
+                all_of.push(c);
+                notes.push(format!("Movement Speed ({lbl})"));
+                est_parts.push(format!("{ms_min}%+ MS"));
+            }
+        }
+        if lo.contains("spell damage") || lo.contains("spell dmg") {
+            let grp = if chosen_base.item_class == "Wand" || chosen_base.item_class == "Staff" {
+                "WeaponCasterDamagePrefix"
+            } else {
+                "SpellDamage"
+            };
+            if let Some(c) = pick_tier_for_group(&mods_on_base, grp, AffixSide::Prefix, 2) {
+                all_of.push(c);
+                notes.push("Spell Damage ≤T2".to_string());
+                est_parts.push("Spell Damage".to_string());
+            }
+        }
+
+        if all_of.is_empty() && at_least_groups.is_empty() {
+            return Err(anyhow!(
+                "Couldn't extract specific stats from '{prompt}'. Try e.g. \"800 pdps mace\", \"600 pdps bow\", \"ring with 100 life rarity 75 ele res\", or \"700 es chest\"."
+            ));
+        }
+
+        let is_tablet = chosen_base.item_class == "TowerAugmentation"
+            || chosen_base.tags.iter().any(|t| t == "tower_augment");
+        let mode = req.method_mode.as_deref().unwrap_or("auto");
+        let enabled_methods = default_methods_for_mode(mode, is_tablet);
+
+        // Pick smart base-matched Essences if any directly match a goal target!
+        let mut goal_groups: HashSet<String> = all_of.iter().map(|c| c.group.clone()).collect();
+        for g in &at_least_groups {
+            for c in &g.of {
+                goal_groups.insert(c.group.clone());
+            }
+        }
+        let mut essences: Vec<String> = Vec::new();
+        if !is_tablet {
+            for ess in ds.essences.values() {
+                if let Some(mid) = ess.mods.get(&chosen_base.item_class) {
+                    if let Some(mdef) = mods_on_base.iter().find(|m| &m.id == mid) {
+                        if goal_groups.contains(&mdef.primary_group)
+                            || mdef.groups.iter().any(|g| goal_groups.contains(g))
+                        {
+                            essences.push(ess.name.clone());
+                        }
+                    }
+                }
+            }
+            essences.sort();
+            essences.dedup();
+            essences.truncate(4);
+        }
+
+        // Build Clean Normal + Magic starter buy-in bases
+        let mut buy_in_bases = vec![BuyInBase {
+            name: format!("Clean Normal ilvl{ilvl} {}", chosen_base.name),
+            cost: if is_tablet { 0.05 } else { 0.15 },
+            rarity: Some(ItemRarity::Normal),
+            initial_mods: Vec::new(),
+        }];
+        if let Some(first_t) = all_of.first() {
+            buy_in_bases.push(BuyInBase {
+                name: format!(
+                    "Magic T{} {} {}",
+                    first_t.tier_max, first_t.group, chosen_base.name
+                ),
+                cost: if first_t.tier_max == 1 { 2.5 } else { 0.75 },
+                rarity: Some(ItemRarity::Magic),
+                initial_mods: vec![crate::data::spec::InitialModSpec {
+                    group: first_t.group.clone(),
+                    side: first_t.side,
+                    tier_max: first_t.tier_max,
+                    fractured: false,
+                    crafted: false,
+                    desecrated: false,
+                }],
+            });
+        }
+
+        let spec = CraftSpec {
+            game: GameMode::Poe2,
+            base_item: chosen_base.name.clone(),
+            ilvl,
+            allow_legacy_methods: false,
+            buy_in_bases,
+            recombinator_donors: Vec::new(),
+            goal: GoalSpec {
+                all_of,
+                at_least_groups,
+                min_open_prefixes: 0,
+                min_open_suffixes: 0,
+            },
+            enabled_methods,
+            essences,
+            salvage_rules: Vec::new(),
+            risk: RiskSpec {
+                budget: Some(25.0),
+                budget_buckets: 100,
+                risk_aversion_lambda: 0.05,
+                monte_carlo_rollouts: 8_000,
+                weight_sensitivity_pct: 15.0,
+                weight_sensitivity_trials: 0,
+                max_states: Some(10_000),
+            },
+        };
+
+        Ok(CompileGoalResponse {
+            title: prompt.to_string(),
+            spec,
+            repoe_dir: resolved_dir,
+            explanation: notes.join(" · "),
+            estimated_output: est_parts.join(" · "),
+        })
+    }
+
     pub fn create_trade_search_link(&self, req: &TradeSearchRequest) -> Result<TradeSearchResponse> {
         use std::process::Command;
 
@@ -2919,6 +3278,610 @@ fn describe_item_diff(before: &ConcreteItem, after: &ConcreteItem, action_name: 
     }
 }
 
+fn json_stat_num(v: Option<&serde_json::Value>) -> f64 {
+    let Some(v) = v else { return 0.0 };
+    if let Some(n) = v.as_f64() {
+        return n;
+    }
+    if let Some(obj) = v.as_object() {
+        return obj
+            .get("max")
+            .or_else(|| obj.get("min"))
+            .and_then(|x| x.as_f64())
+            .unwrap_or(0.0);
+    }
+    0.0
+}
+
+fn base_weapon_stats(base: &crate::data::repoe::BaseItem) -> (f64, f64, f64) {
+    let Some(props) = base.properties.as_ref().and_then(|p| p.as_object()) else {
+        return (0.0, 0.0, 0.0);
+    };
+    let pmin = json_stat_num(props.get("physical_damage_min"));
+    let pmax = json_stat_num(props.get("physical_damage_max"));
+    let at = json_stat_num(props.get("attack_time"));
+    let aps = if at > 0.0 { 1000.0 / at } else { 0.0 };
+    (pmin, pmax, aps)
+}
+
+fn base_es_stat(base: &crate::data::repoe::BaseItem) -> f64 {
+    base.properties
+        .as_ref()
+        .and_then(|p| p.as_object())
+        .map(|o| json_stat_num(o.get("energy_shield")))
+        .unwrap_or(0.0)
+}
+
+fn detect_base_class_from_prompt(lo: &str) -> (Option<&'static str>, bool, Option<&'static str>) {
+    let prefer_es = lo.contains(" es") || lo.starts_with("es ") || lo.contains("energy shield");
+    if lo.contains("gemini bow") {
+        return (Some("Bow"), false, Some("Gemini Bow"));
+    }
+    if lo.contains("warmonger") {
+        return (Some("Bow"), false, Some("Warmonger Bow"));
+    }
+    if lo.contains("warbow") {
+        return (Some("Bow"), false, Some("Warbow"));
+    }
+    if lo.contains("vile robe") {
+        return (Some("Body Armour"), true, Some("Vile Robe"));
+    }
+    if lo.contains("solar amulet") {
+        return (Some("Amulet"), false, Some("Solar Amulet"));
+    }
+    if lo.contains("breach ring") {
+        return (Some("Ring"), false, Some("Breach Ring"));
+    }
+    if lo.contains("amethyst ring") {
+        return (Some("Ring"), false, Some("Amethyst Ring"));
+    }
+    if lo.contains("one hand mace") || lo.contains("1h mace") {
+        return (Some("One Hand Mace"), false, None);
+    }
+    if lo.contains("mace") || lo.contains("maul") || lo.contains("hammer") || lo.contains("greatclub") {
+        return (Some("Two Hand Mace"), false, None);
+    }
+    if lo.contains("crossbow") || lo.contains("xbow") {
+        return (Some("Crossbow"), false, None);
+    }
+    if lo.contains("bow") {
+        return (Some("Bow"), false, None);
+    }
+    if lo.contains("quarterstaff") || lo.contains("warstaff") {
+        return (Some("Warstaff"), false, None);
+    }
+    if lo.contains("wand") {
+        return (Some("Wand"), false, Some("Siphoning Wand"));
+    }
+    if lo.contains("ring") {
+        return (Some("Ring"), false, Some("Amethyst Ring"));
+    }
+    if lo.contains("amulet") {
+        return (Some("Amulet"), false, Some("Solar Amulet"));
+    }
+    if lo.contains("chest") || lo.contains("body") || lo.contains("robe") || lo.contains("armour") {
+        return (Some("Body Armour"), prefer_es, if prefer_es { Some("Vile Robe") } else { None });
+    }
+    if lo.contains("helmet") || lo.contains("helm") {
+        return (Some("Helmet"), prefer_es, None);
+    }
+    if lo.contains("glove") {
+        return (Some("Gloves"), prefer_es, None);
+    }
+    if lo.contains("boot") {
+        return (Some("Boots"), prefer_es, None);
+    }
+    if lo.contains("belt") {
+        return (Some("Belt"), false, None);
+    }
+    if lo.contains("trap") {
+        return (Some("Trap"), false, Some("Heavy Trap"));
+    }
+    (None, prefer_es, None)
+}
+
+fn pick_best_base_in_class<'a>(
+    ds: &'a RepoeDataset,
+    item_class: &str,
+    prefer_es: bool,
+) -> Option<&'a crate::data::repoe::BaseItem> {
+    ds.base_items
+        .values()
+        .filter(|b| {
+            b.item_class == item_class
+                && b.release_state.as_deref() != Some("unreleased")
+                && !b.name.starts_with("Runeforged ")
+                && !b.name.starts_with("Runemastered ")
+                && (!prefer_es || base_es_stat(b) > 0.0)
+        })
+        .max_by(|a, b| {
+            let sa = {
+                let (pmin, pmax, aps) = base_weapon_stats(a);
+                let pdps = ((pmin + pmax) / 2.0) * aps;
+                let es = base_es_stat(a);
+                let req = a
+                    .requirements
+                    .as_ref()
+                    .and_then(|r| r.get("level"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                if pdps > 0.0 {
+                    pdps * 10.0 + req
+                } else if prefer_es {
+                    es * 10.0 + req
+                } else {
+                    req * 10.0 + es
+                }
+            };
+            let sb = {
+                let (pmin, pmax, aps) = base_weapon_stats(b);
+                let pdps = ((pmin + pmax) / 2.0) * aps;
+                let es = base_es_stat(b);
+                let req = b
+                    .requirements
+                    .as_ref()
+                    .and_then(|r| r.get("level"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                if pdps > 0.0 {
+                    pdps * 10.0 + req
+                } else if prefer_es {
+                    es * 10.0 + req
+                } else {
+                    req * 10.0 + es
+                }
+            };
+            sa.total_cmp(&sb)
+        })
+}
+
+fn extract_number_before(lo: &str, keywords: &[&str]) -> Option<f64> {
+    for kw in keywords {
+        let mut search_from = 0usize;
+        while let Some(rel) = lo[search_from..].find(kw) {
+            let idx = search_from + rel;
+            let prefix = lo[..idx].trim_end_matches(|c: char| c.is_whitespace() || c == '%' || c == '+');
+            let num_start = prefix
+                .rfind(|c: char| !c.is_ascii_digit() && c != '.')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            if num_start < prefix.len() {
+                if let Ok(v) = prefix[num_start..].parse::<f64>() {
+                    if v > 0.0 {
+                        return Some(v);
+                    }
+                }
+            }
+            search_from = idx + kw.len();
+        }
+    }
+    None
+}
+
+fn group_tiers<'a>(
+    mods: &'a [crate::data::repoe::ModDef],
+    group: &str,
+    side: AffixSide,
+) -> Vec<&'a crate::data::repoe::ModDef> {
+    let mut v: Vec<_> = mods
+        .iter()
+        .filter(|m| {
+            m.side == side
+                && !m.is_desecrated
+                && !m.is_bloodforged
+                && !m.is_essence_only
+                && (m.primary_group == group || m.groups.iter().any(|g| g == group))
+        })
+        .collect();
+    v.sort_by_key(|m| m.tier);
+    v
+}
+
+fn mod_mid_value(m: &crate::data::repoe::ModDef) -> f64 {
+    if m.stats.len() >= 2
+        && m.stats[0].id.contains("minimum")
+        && m.stats[1].id.contains("maximum")
+    {
+        let a = (m.stats[0].min + m.stats[0].max) as f64 / 2.0;
+        let b = (m.stats[1].min + m.stats[1].max) as f64 / 2.0;
+        return (a + b) / 2.0;
+    }
+    m.stats
+        .first()
+        .map(|s| (s.min + s.max) as f64 / 2.0)
+        .unwrap_or(0.0)
+}
+
+fn max_roll_in_group(
+    mods: &[crate::data::repoe::ModDef],
+    group: &str,
+    side: AffixSide,
+) -> Option<i64> {
+    group_tiers(mods, group, side)
+        .first()
+        .and_then(|m| m.stats.first())
+        .map(|s| s.max)
+}
+
+fn pick_tier_for_group(
+    mods: &[crate::data::repoe::ModDef],
+    group: &str,
+    side: AffixSide,
+    tier_max: u32,
+) -> Option<TargetClause> {
+    let tiers = group_tiers(mods, group, side);
+    if tiers.is_empty() {
+        return None;
+    }
+    let clamped = tier_max.min(tiers.last().unwrap().tier).max(1);
+    Some(TargetClause {
+        group: group.to_string(),
+        side: Some(side),
+        tier_max: clamped,
+        min_required_level: None,
+    })
+}
+
+fn pick_tier_meeting_value(
+    mods: &[crate::data::repoe::ModDef],
+    group: &str,
+    side: AffixSide,
+    target_val: i64,
+) -> Option<(TargetClause, String)> {
+    let tiers = group_tiers(mods, group, side);
+    if tiers.is_empty() {
+        return None;
+    }
+    // Find the easiest (largest tier number) whose max roll reaches target_val (or fallback to T1)
+    let mut best_tier = 1u32;
+    for m in &tiers {
+        let hi = m.stats.first().map(|s| s.max).unwrap_or(0);
+        if hi >= target_val {
+            best_tier = m.tier;
+        }
+    }
+    Some((
+        TargetClause {
+            group: group.to_string(),
+            side: Some(side),
+            tier_max: best_tier,
+            min_required_level: None,
+        },
+        format!("≤T{best_tier}"),
+    ))
+}
+
+fn compile_pdps_goal(
+    target_pdps: f64,
+    pmin: f64,
+    pmax: f64,
+    aps: f64,
+    mods: &[crate::data::repoe::ModDef],
+) -> Result<(Vec<TargetClause>, f64, String)> {
+    let pct_tiers = group_tiers(mods, "LocalPhysicalDamagePercent", AffixSide::Prefix);
+    let flat_tiers = group_tiers(mods, "PhysicalDamage", AffixSide::Prefix);
+    let hyb_tiers = group_tiers(
+        mods,
+        "LocalIncreasedPhysicalDamagePercentAndAccuracyRating",
+        AffixSide::Prefix,
+    );
+    let as_tiers = group_tiers(mods, "IncreasedAttackSpeed", AffixSide::Suffix);
+
+    if pct_tiers.is_empty() || flat_tiers.is_empty() {
+        return Err(anyhow!("Selected weapon base does not roll standard Physical Damage mods"));
+    }
+
+    // Assume 20% Quality + 2x Iron Runes (+40% local phys) = +60% baseline local phys
+    let base_avg = (pmin + pmax) / 2.0;
+    let qual_runes_pct = 60.0;
+
+    // Evaluate 3-mod (%Phys + Flat + AS) and 4-mod (+ Hybrid) combos, preferring highest combined weight (easiest/cheapest!)
+    let mut best: Option<(f64, Vec<TargetClause>, f64, String)> = None;
+    let max_t = 4u32;
+    let hyb_opts: Vec<Option<u32>> = std::iter::once(None)
+        .chain((1..=max_t).map(Some))
+        .collect();
+    let as_opts: Vec<Option<u32>> = std::iter::once(None)
+        .chain((1..=3u32).map(Some))
+        .collect();
+
+    for tp in 1..=max_t {
+        let Some(mp) = pct_tiers.iter().find(|m| m.tier == tp) else { continue };
+        let pct_v = mod_mid_value(mp);
+        let pct_w: f64 = pct_tiers.iter().filter(|m| m.tier <= tp).map(|m| m.weight as f64).sum();
+
+        for tf in 1..=max_t {
+            let Some(mf) = flat_tiers.iter().find(|m| m.tier == tf) else { continue };
+            let flat_v = mod_mid_value(mf);
+            let flat_w: f64 = flat_tiers.iter().filter(|m| m.tier <= tf).map(|m| m.weight as f64).sum();
+
+            for &th_opt in &hyb_opts {
+                let (hyb_v, hyb_w) = if let Some(th) = th_opt {
+                    let Some(mh) = hyb_tiers.iter().find(|m| m.tier == th) else { continue };
+                    let w: f64 = hyb_tiers.iter().filter(|m| m.tier <= th).map(|m| m.weight as f64).sum();
+                    (mod_mid_value(mh), w)
+                } else {
+                    (0.0, 20_000.0)
+                };
+
+                for &ta_opt in &as_opts {
+                    let (as_v, as_w) = if let Some(ta) = ta_opt {
+                        let Some(ma) = as_tiers.iter().find(|m| m.tier == ta) else { continue };
+                        let w: f64 = as_tiers.iter().filter(|m| m.tier <= ta).map(|m| m.weight as f64).sum();
+                        (mod_mid_value(ma), w)
+                    } else {
+                        (0.0, 20_000.0)
+                    };
+
+                    let est_pdps = (base_avg + flat_v)
+                        * (1.0 + (pct_v + hyb_v + qual_runes_pct) / 100.0)
+                        * aps
+                        * (1.0 + as_v / 100.0);
+
+                    if est_pdps >= target_pdps {
+                        // Ease score: prefer fewer required mods + higher cumulative tier weights
+                        let mod_count = 2 + usize::from(th_opt.is_some()) + usize::from(ta_opt.is_some());
+                        let ease = (pct_w * flat_w * hyb_w * as_w).powf(0.25)
+                            / (if mod_count == 4 { 4.5 } else if mod_count == 3 { 1.6 } else { 1.0 });
+                        if best.as_ref().is_none_or(|b| ease > b.0) {
+                            let mut clauses = vec![
+                                TargetClause {
+                                    group: "LocalPhysicalDamagePercent".to_string(),
+                                    side: Some(AffixSide::Prefix),
+                                    tier_max: tp,
+                                    min_required_level: None,
+                                },
+                                TargetClause {
+                                    group: "PhysicalDamage".to_string(),
+                                    side: Some(AffixSide::Prefix),
+                                    tier_max: tf,
+                                    min_required_level: None,
+                                },
+                            ];
+                            let mut parts = vec![format!("%Phys ≤T{tp}"), format!("Flat Phys ≤T{tf}")];
+                            if let Some(th) = th_opt {
+                                clauses.push(TargetClause {
+                                    group: "LocalIncreasedPhysicalDamagePercentAndAccuracyRating".to_string(),
+                                    side: Some(AffixSide::Prefix),
+                                    tier_max: th,
+                                    min_required_level: None,
+                                });
+                                parts.push(format!("Hybrid %Phys ≤T{th}"));
+                            }
+                            if let Some(ta) = ta_opt {
+                                clauses.push(TargetClause {
+                                    group: "IncreasedAttackSpeed".to_string(),
+                                    side: Some(AffixSide::Suffix),
+                                    tier_max: ta,
+                                    min_required_level: None,
+                                });
+                                parts.push(format!("Attack Speed ≤T{ta}"));
+                            }
+                            best = Some((ease, clauses, est_pdps, parts.join(" + ")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((_, clauses, est, summary)) = best {
+        Ok((clauses, est, summary))
+    } else {
+        // Fallback to Quad-T1 if requested pDPS exceeds even T1 rolls
+        let mut clauses = vec![
+            TargetClause {
+                group: "LocalPhysicalDamagePercent".to_string(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 1,
+                min_required_level: None,
+            },
+            TargetClause {
+                group: "PhysicalDamage".to_string(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 1,
+                min_required_level: None,
+            },
+        ];
+        if !hyb_tiers.is_empty() {
+            clauses.push(TargetClause {
+                group: "LocalIncreasedPhysicalDamagePercentAndAccuracyRating".to_string(),
+                side: Some(AffixSide::Prefix),
+                tier_max: 1,
+                min_required_level: None,
+            });
+        }
+        if !as_tiers.is_empty() {
+            clauses.push(TargetClause {
+                group: "IncreasedAttackSpeed".to_string(),
+                side: Some(AffixSide::Suffix),
+                tier_max: 1,
+                min_required_level: None,
+            });
+        }
+        let max_est = (base_avg + mod_mid_value(flat_tiers[0]))
+            * (1.0
+                + (mod_mid_value(pct_tiers[0])
+                    + hyb_tiers.first().map(|m| mod_mid_value(m)).unwrap_or(0.0)
+                    + qual_runes_pct)
+                    / 100.0)
+            * aps
+            * (1.0 + as_tiers.first().map(|m| mod_mid_value(m)).unwrap_or(0.0) / 100.0);
+        Ok((
+            clauses,
+            max_est,
+            "Max Quad-T1 Phys + AS (highest possible on this base)".to_string(),
+        ))
+    }
+}
+
+fn compile_es_goal(
+    target_es: f64,
+    base_es: f64,
+    mods: &[crate::data::repoe::ModDef],
+) -> Result<(Vec<TargetClause>, f64, String)> {
+    let flat_tiers = group_tiers(mods, "BaseLocalDefences", AffixSide::Prefix);
+    let pct_tiers = group_tiers(mods, "DefencesPercent", AffixSide::Prefix);
+    let hyb_tiers = group_tiers(mods, "BaseLocalDefencesAndDefencePercent", AffixSide::Prefix);
+    if flat_tiers.is_empty() || pct_tiers.is_empty() {
+        return Err(anyhow!("Selected base does not roll local Energy Shield prefixes"));
+    }
+
+    let mut best: Option<(f64, Vec<TargetClause>, f64, String)> = None;
+    let hyb_opts: Vec<Option<u32>> = std::iter::once(None)
+        .chain((1..=3u32).map(Some))
+        .collect();
+    for tf in 1..=4u32 {
+        let Some(mf) = flat_tiers.iter().find(|m| m.tier == tf) else { continue };
+        let fv = mod_mid_value(mf);
+        let fw: f64 = flat_tiers.iter().filter(|m| m.tier <= tf).map(|m| m.weight as f64).sum();
+        for tp in 1..=4u32 {
+            let Some(mp) = pct_tiers.iter().find(|m| m.tier == tp) else { continue };
+            let pv = mod_mid_value(mp);
+            let pw: f64 = pct_tiers.iter().filter(|m| m.tier <= tp).map(|m| m.weight as f64).sum();
+            for &th_opt in &hyb_opts {
+                let (hv_flat, hv_pct, hw) = if let Some(th) = th_opt {
+                    let Some(mh) = hyb_tiers.iter().find(|m| m.tier == th) else { continue };
+                    let w: f64 = hyb_tiers.iter().filter(|m| m.tier <= th).map(|m| m.weight as f64).sum();
+                    let hf = mh.stats.first().map(|s| (s.min + s.max) as f64 / 2.0).unwrap_or(0.0);
+                    let hp = mh.stats.get(1).map(|s| (s.min + s.max) as f64 / 2.0).unwrap_or(0.0);
+                    (hf, hp, w)
+                } else {
+                    (0.0, 0.0, 20_000.0)
+                };
+                // 20% quality is multiplicative/additive (~+20% local ES)
+                let est = (base_es + fv + hv_flat) * (1.0 + (pv + hv_pct + 20.0) / 100.0);
+                if est >= target_es {
+                    let ease = (fw * pw * hw).powf(1.0 / 3.0) / if th_opt.is_some() { 3.0 } else { 1.0 };
+                    if best.as_ref().is_none_or(|b| ease > b.0) {
+                        let mut clauses = vec![
+                            TargetClause {
+                                group: "BaseLocalDefences".to_string(),
+                                side: Some(AffixSide::Prefix),
+                                tier_max: tf,
+                                min_required_level: None,
+                            },
+                            TargetClause {
+                                group: "DefencesPercent".to_string(),
+                                side: Some(AffixSide::Prefix),
+                                tier_max: tp,
+                                min_required_level: None,
+                            },
+                        ];
+                        let mut parts = vec![format!("Flat ES ≤T{tf}"), format!("%ES ≤T{tp}")];
+                        if let Some(th) = th_opt {
+                            clauses.push(TargetClause {
+                                group: "BaseLocalDefencesAndDefencePercent".to_string(),
+                                side: Some(AffixSide::Prefix),
+                                tier_max: th,
+                                min_required_level: None,
+                            });
+                            parts.push(format!("Hybrid ES ≤T{th}"));
+                        }
+                        best = Some((ease, clauses, est, parts.join(" + ")));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((_, clauses, est, summary)) = best {
+        Ok((clauses, est, summary))
+    } else {
+        let clauses = vec![
+            TargetClause { group: "BaseLocalDefences".to_string(), side: Some(AffixSide::Prefix), tier_max: 1, min_required_level: None },
+            TargetClause { group: "DefencesPercent".to_string(), side: Some(AffixSide::Prefix), tier_max: 1, min_required_level: None },
+            TargetClause { group: "BaseLocalDefencesAndDefencePercent".to_string(), side: Some(AffixSide::Prefix), tier_max: 1, min_required_level: None },
+        ];
+        Ok((clauses, base_es * 4.5, "Triple-T1 Energy Shield Prefixes".to_string()))
+    }
+}
+
+fn default_methods_for_mode(mode: &str, is_tablet: bool) -> Vec<CraftingMethod> {
+    if is_tablet {
+        return vec![
+            CraftingMethod::TransmuteAugment,
+            CraftingMethod::Regal,
+            CraftingMethod::Alchemy,
+            CraftingMethod::NormalExalt,
+            CraftingMethod::NormalChaos,
+            CraftingMethod::Annul,
+            CraftingMethod::SinistralDextralOmens,
+            CraftingMethod::RestartFromBase,
+        ];
+    }
+    match mode {
+        "budget" => vec![
+            CraftingMethod::TransmuteAugment,
+            CraftingMethod::GreaterTransmuteAugment,
+            CraftingMethod::Regal,
+            CraftingMethod::GreaterRegal,
+            CraftingMethod::Alchemy,
+            CraftingMethod::NormalExalt,
+            CraftingMethod::GreaterExalt,
+            CraftingMethod::NormalChaos,
+            CraftingMethod::GreaterChaos,
+            CraftingMethod::Annul,
+            CraftingMethod::Desecration,
+            CraftingMethod::Essence,
+            CraftingMethod::RestartFromBase,
+        ],
+        "full" => vec![
+            CraftingMethod::TransmuteAugment,
+            CraftingMethod::GreaterTransmuteAugment,
+            CraftingMethod::PerfectTransmuteAugment,
+            CraftingMethod::Regal,
+            CraftingMethod::GreaterRegal,
+            CraftingMethod::PerfectRegal,
+            CraftingMethod::Alchemy,
+            CraftingMethod::NormalExalt,
+            CraftingMethod::GreaterExalt,
+            CraftingMethod::PerfectExalt,
+            CraftingMethod::NormalChaos,
+            CraftingMethod::GreaterChaos,
+            CraftingMethod::PerfectChaos,
+            CraftingMethod::Annul,
+            CraftingMethod::SinistralDextralOmens,
+            CraftingMethod::ChaosWhittling,
+            CraftingMethod::FracturingOrb,
+            CraftingMethod::Desecration,
+            CraftingMethod::OmenOfAbyssalEchoes,
+            CraftingMethod::OmenOfLight,
+            CraftingMethod::Essence,
+            CraftingMethod::CrystallisationOmens,
+            CraftingMethod::GreaterForgemark,
+            CraftingMethod::UpgradingForgemark,
+            CraftingMethod::BloodvialReforge,
+            CraftingMethod::RestartFromBase,
+        ],
+        _ => vec![
+            CraftingMethod::TransmuteAugment,
+            CraftingMethod::GreaterTransmuteAugment,
+            CraftingMethod::PerfectTransmuteAugment,
+            CraftingMethod::Regal,
+            CraftingMethod::GreaterRegal,
+            CraftingMethod::PerfectRegal,
+            CraftingMethod::Alchemy,
+            CraftingMethod::NormalExalt,
+            CraftingMethod::GreaterExalt,
+            CraftingMethod::PerfectExalt,
+            CraftingMethod::NormalChaos,
+            CraftingMethod::GreaterChaos,
+            CraftingMethod::PerfectChaos,
+            CraftingMethod::Annul,
+            CraftingMethod::SinistralDextralOmens,
+            CraftingMethod::ChaosWhittling,
+            CraftingMethod::FracturingOrb,
+            CraftingMethod::Desecration,
+            CraftingMethod::OmenOfAbyssalEchoes,
+            CraftingMethod::OmenOfLight,
+            CraftingMethod::Essence,
+            CraftingMethod::CrystallisationOmens,
+            CraftingMethod::RestartFromBase,
+        ],
+    }
+}
+
 fn describe_base_stats_and_implicits(
     base: &crate::data::repoe::BaseItem,
     ds: &RepoeDataset,
@@ -2934,18 +3897,9 @@ fn describe_base_stats_and_implicits(
     let mut score = req_level as f64;
 
     if let Some(props) = base.properties.as_ref().and_then(|p| p.as_object()) {
-        let pmin = props
-            .get("physical_damage_min")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let pmax = props
-            .get("physical_damage_max")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let attack_time = props
-            .get("attack_time")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
+        let pmin = json_stat_num(props.get("physical_damage_min"));
+        let pmax = json_stat_num(props.get("physical_damage_max"));
+        let attack_time = json_stat_num(props.get("attack_time"));
         if pmax > 0.0 && attack_time > 0.0 {
             let aps = 1000.0 / attack_time;
             let pdps = ((pmin + pmax) / 2.0) * aps;
@@ -2955,19 +3909,13 @@ fn describe_base_stats_and_implicits(
             ));
             score = pdps * 10.0 + req_level as f64;
         }
-        let crit = props
-            .get("critical_strike_chance")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
+        let crit = json_stat_num(props.get("critical_strike_chance"));
         if crit > 0.0 && (crit - 500.0).abs() > 1.0 {
             summary_parts.push(format!("{:.2}% Crit", crit / 100.0));
         }
-        let es = props
-            .get("energy_shield")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let ar = props.get("armour").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let ev = props.get("evasion").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let es = json_stat_num(props.get("energy_shield"));
+        let ar = json_stat_num(props.get("armour"));
+        let ev = json_stat_num(props.get("evasion"));
         if es > 0.0 || ar > 0.0 || ev > 0.0 {
             let mut defs = Vec::new();
             if ar > 0.0 {

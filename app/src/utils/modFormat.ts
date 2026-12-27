@@ -48,6 +48,7 @@ const MOD_GROUP_ALIASES: Record<string, string> = {
   ManaRegeneration: "Mana Regeneration",
   Rarity: "Item Rarity",
   ItemFoundRarityIncrease: "Item Rarity",
+  ItemFoundRarityIncreasePrefix: "Item Rarity (Prefix)",
   AdditionalArrows: "+ Additional Arrows",
   SpellDamage: "% Spell Damage",
   GlobalSpellDamage: "% Spell Damage",

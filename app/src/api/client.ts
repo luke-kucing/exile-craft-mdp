@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BaseItemCatalogEntry,
   BaseModsResponse,
+  CompileGoalResponse,
   ConcreteItem,
   ConcreteMod,
   CraftSpec,
@@ -229,6 +230,23 @@ export const api = {
         uncorrupted_only: params.uncorrupted_only ?? true,
         spec: params.spec ?? null,
         repoe_dir: params.repoe_dir ?? null,
+      }),
+    });
+  },
+
+  async compileNaturalGoal(params: {
+    prompt: string;
+    current_base?: string;
+    ilvl?: number;
+    method_mode?: "auto" | "budget" | "full";
+  }): Promise<CompileGoalResponse> {
+    return httpJson<CompileGoalResponse>("/api/goal/compile", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt: params.prompt,
+        current_base: params.current_base ?? null,
+        ilvl: params.ilvl ?? null,
+        method_mode: params.method_mode ?? "auto",
       }),
     });
   },

@@ -18,6 +18,7 @@ import {
   CheckCircle2,
   FlaskConical,
   ExternalLink,
+  Wand2,
 } from "lucide-react";
 import { api, formatMulti, formatShort } from "../api/client";
 import type {
@@ -86,6 +87,85 @@ const TABLET_LEGAL_METHODS = new Set([
   "restart_from_base",
 ]);
 
+const METHOD_PRESETS: Record<"auto" | "budget" | "full", string[]> = {
+  auto: [
+    "transmute_augment",
+    "greater_transmute_augment",
+    "perfect_transmute_augment",
+    "regal",
+    "greater_regal",
+    "perfect_regal",
+    "alchemy",
+    "normal_exalt",
+    "greater_exalt",
+    "perfect_exalt",
+    "normal_chaos",
+    "greater_chaos",
+    "perfect_chaos",
+    "annul",
+    "sinistral_dextral_omens",
+    "chaos_whittling",
+    "fracturing_orb",
+    "desecration",
+    "omen_of_abyssal_echoes",
+    "omen_of_light",
+    "essence",
+    "crystallisation_omens",
+    "restart_from_base",
+  ],
+  budget: [
+    "transmute_augment",
+    "greater_transmute_augment",
+    "regal",
+    "greater_regal",
+    "alchemy",
+    "normal_exalt",
+    "greater_exalt",
+    "normal_chaos",
+    "greater_chaos",
+    "annul",
+    "desecration",
+    "essence",
+    "restart_from_base",
+  ],
+  full: [
+    "transmute_augment",
+    "greater_transmute_augment",
+    "perfect_transmute_augment",
+    "regal",
+    "greater_regal",
+    "perfect_regal",
+    "alchemy",
+    "normal_exalt",
+    "greater_exalt",
+    "perfect_exalt",
+    "normal_chaos",
+    "greater_chaos",
+    "perfect_chaos",
+    "annul",
+    "sinistral_dextral_omens",
+    "chaos_whittling",
+    "fracturing_orb",
+    "desecration",
+    "omen_of_abyssal_echoes",
+    "omen_of_light",
+    "essence",
+    "crystallisation_omens",
+    "greater_forgemark",
+    "upgrading_forgemark",
+    "bloodvial_reforge",
+    "restart_from_base",
+  ],
+};
+
+const QUICK_GOAL_EXAMPLES = [
+  "800 pdps mace",
+  "600 pdps bow",
+  "ring with 100 life rarity 75 ele res",
+  "700 es chest",
+  "solar amulet +3 spell spirit",
+];
+
 interface Props {
   presets: PresetSummary[];
   bases: BaseItemCatalogEntry[];
@@ -126,6 +206,11 @@ export function VisualPlannerTab({
   const [showRawStates, setShowRawStates] = useState(false);
   const [tradeLinks, setTradeLinks] = useState<Record<string, TradeSearchResponse>>({});
   const [tradeLoadingKey, setTradeLoadingKey] = useState<string | null>(null);
+  const [quickGoalText, setQuickGoalText] = useState("");
+  const [goalNote, setGoalNote] = useState<string | null>(null);
+  const [compilingGoal, setCompilingGoal] = useState(false);
+  const [methodMode, setMethodMode] = useState<"auto" | "budget" | "full">("auto");
+  const [showAdvancedMethods, setShowAdvancedMethods] = useState(false);
 
   const [showToml, setShowToml] = useState(false);
   const [tomlText, setTomlText] = useState("");
@@ -210,7 +295,8 @@ export function VisualPlannerTab({
       .filter(
         (b) =>
           b.item_class === currentBaseEntry.item_class &&
-          !b.name.startsWith("Runeforged ")
+          !b.name.startsWith("Runeforged ") &&
+          !b.name.startsWith("Runemastered ")
       )
       .sort((a, b) => {
         const lvlDiff = (b.req_level ?? 0) - (a.req_level ?? 0);
@@ -366,6 +452,72 @@ export function VisualPlannerTab({
         all_of: spec.goal.all_of.filter((_, i) => i !== idx),
       },
     });
+  };
+
+  const removeAtLeastGroup = (idx: number) => {
+    setSpec({
+      ...spec,
+      goal: {
+        ...spec.goal,
+        at_least_groups: (spec.goal.at_least_groups ?? []).filter((_, i) => i !== idx),
+      },
+    });
+  };
+
+  const applyMethodMode = (mode: "auto" | "budget" | "full") => {
+    setMethodMode(mode);
+    setSpec({
+      ...spec,
+      enabled_methods: isTabletBase
+        ? Array.from(TABLET_LEGAL_METHODS)
+        : [...METHOD_PRESETS[mode]],
+    });
+  };
+
+  const handleCompileGoal = async (promptOverride?: string, autoSolve = true) => {
+    const text = (promptOverride ?? quickGoalText).trim();
+    if (!text) return;
+    if (promptOverride) setQuickGoalText(promptOverride);
+    setCompilingGoal(true);
+    setError(null);
+    try {
+      const compiled = await api.compileNaturalGoal({
+        prompt: text,
+        current_base: spec.base_item,
+        ilvl: spec.ilvl,
+        method_mode: methodMode,
+      });
+      setSelectedPresetId("");
+      setSpec(compiled.spec);
+      setRepoeDir(compiled.repoe_dir);
+      setCraftTitle(compiled.title);
+      setGoalNote(`${compiled.explanation}${compiled.estimated_output ? ` → ${compiled.estimated_output}` : ""}`);
+      setSolution(null);
+      setTradeLinks({});
+      if (autoSolve) {
+        setSolving(true);
+        try {
+          const bNum = parseFloat(budget);
+          const capNum = parseInt(maxStates, 10);
+          const resp = await api.solveCraft({
+            spec: compiled.spec,
+            repoe_dir: compiled.repoe_dir,
+            budget: Number.isFinite(bNum) && bNum > 0 ? bNum : undefined,
+            max_policy_rows: 24,
+            include_analytics: true,
+            max_states_override: Number.isFinite(capNum) && capNum >= 1000 ? capNum : undefined,
+          });
+          setSolution(resp);
+          setTargetSellPrice((resp.optimal_total_ev * 1.25).toFixed(1));
+        } finally {
+          setSolving(false);
+        }
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCompilingGoal(false);
+    }
   };
 
   const updateTargetTier = (idx: number, tierMax: number) => {
@@ -529,7 +681,10 @@ export function VisualPlannerTab({
             <div style={{ display: "flex", gap: 6 }}>
               <button
                 className="btn btn-sm btn-primary"
-                disabled={solving || spec.goal.all_of.length === 0}
+                disabled={
+                  solving ||
+                  (spec.goal.all_of.length === 0 && (spec.goal.at_least_groups?.length ?? 0) === 0)
+                }
                 onClick={handleSolve}
                 title="Solve full buy-in comparison, cost distribution, and step-by-step playbook"
               >
@@ -549,7 +704,59 @@ export function VisualPlannerTab({
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <label style={{ fontSize: 11.5, color: "var(--muted)" }}>Load Preset</label>
+            {/* Plain-English Quick Goal Builder */}
+            <div
+              style={{
+                padding: "9px 10px",
+                borderRadius: 8,
+                background: "rgba(212, 168, 83, 0.08)",
+                border: "1px solid var(--border-gold)",
+                marginBottom: 2,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 700, color: "var(--gold-bright)", marginBottom: 5 }}>
+                <Wand2 size={13} /> Quick Goal (Plain English)
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  type="text"
+                  placeholder='e.g. "800 pdps mace", "ring 100 life rarity 75 ele res"'
+                  value={quickGoalText}
+                  onChange={(e) => setQuickGoalText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleCompileGoal();
+                  }}
+                  style={{ flex: 1, fontSize: 12, padding: "5px 8px" }}
+                />
+                <button
+                  className="btn btn-sm btn-primary"
+                  disabled={compilingGoal || solving || !quickGoalText.trim()}
+                  onClick={() => void handleCompileGoal()}
+                >
+                  {compilingGoal ? "..." : "Go"}
+                </button>
+              </div>
+              <div className="chip-grid" style={{ marginTop: 6 }}>
+                {QUICK_GOAL_EXAMPLES.map((ex) => (
+                  <button
+                    key={ex}
+                    className="chip"
+                    style={{ padding: "1px 6px", fontSize: 10.5 }}
+                    disabled={compilingGoal || solving}
+                    onClick={() => void handleCompileGoal(ex, true)}
+                  >
+                    {ex}
+                  </button>
+                ))}
+              </div>
+              {goalNote && (
+                <div style={{ marginTop: 6, fontSize: 11, color: "var(--good)" }}>
+                  ✓ {goalNote}
+                </div>
+              )}
+            </div>
+
+            <label style={{ fontSize: 11.5, color: "var(--muted)" }}>Or Load Preset</label>
             <select value={selectedPresetId} onChange={(e) => loadPreset(e.target.value)}>
               <option value="" disabled>
                 Custom / choose a preset craft...
@@ -701,12 +908,14 @@ export function VisualPlannerTab({
         {/* Active Target Clauses */}
         <div className="card">
           <div className="card-header">
-            <h3 className="card-title">Goal Targets ({spec.goal.all_of.length})</h3>
+            <h3 className="card-title">
+              Goal Targets ({spec.goal.all_of.length + (spec.goal.at_least_groups?.length ?? 0)})
+            </h3>
             <span style={{ fontSize: 11, color: "var(--muted)" }}>All required</span>
           </div>
-          {spec.goal.all_of.length === 0 ? (
+          {spec.goal.all_of.length === 0 && (spec.goal.at_least_groups?.length ?? 0) === 0 ? (
             <div style={{ fontSize: 12, color: "var(--muted)" }}>
-              Pick target mods from the RePoE Mod Pool below.
+              Type a plain-English goal above or pick target mods from the RePoE Mod Pool below.
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -764,6 +973,39 @@ export function VisualPlannerTab({
                       <Trash2 size={12} />
                     </button>
                   </div>
+                </div>
+              ))}
+
+              {(spec.goal.at_least_groups ?? []).map((grp, gIdx) => (
+                <div
+                  key={`atleast-${gIdx}`}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "6px 8px",
+                    background: "rgba(56, 189, 248, 0.08)",
+                    borderRadius: 7,
+                    border: "1px solid rgba(56, 189, 248, 0.3)",
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <span className="badge badge-crafted" style={{ marginRight: 6 }}>
+                      Any {grp.k} of {grp.of.length}
+                    </span>
+                    <span style={{ fontSize: 12, fontWeight: 600 }}>
+                      {grp.of.map((c) => `${formatModGroup(c.group)} ≤T${c.tier_max}`).join(" · ")}
+                    </span>
+                  </div>
+                  <button
+                    className="btn btn-sm btn-danger"
+                    style={{ flexShrink: 0 }}
+                    onClick={() => removeAtLeastGroup(gIdx)}
+                    title="Remove group target"
+                  >
+                    <Trash2 size={12} />
+                  </button>
                 </div>
               ))}
             </div>
@@ -882,49 +1124,106 @@ export function VisualPlannerTab({
           </div>
         </div>
 
-        {/* Methods & Buy-in Bases */}
+        {/* Crafting Strategy Mode (1-Click Presets + Collapsible Advanced Drawer) */}
         <div className="card">
           <div className="card-header">
             <h3 className="card-title">
-              Enabled Crafting Methods{" "}
+              Crafting Tools{" "}
               {isTabletBase && <span className="badge badge-crafted" style={{ marginLeft: 4 }}>2P / 2S Tablet</span>}
             </h3>
             <span style={{ fontSize: 11, color: "var(--muted)" }}>
-              {spec.enabled_methods.length} active
+              Solver auto-picks cheapest
             </span>
           </div>
-          <div className="chip-grid">
-            {visibleMethods.map((m) => (
-              <button
-                key={m.id}
-                className={`chip ${spec.enabled_methods.includes(m.id) ? "on" : ""}`}
-                onClick={() => toggleMethod(m.id)}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
 
-          {!isTabletBase && baseMods && baseMods.essences.length > 0 && (
-            <div style={{ marginTop: 12 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
-                Essences ({spec.essences.length} selected)
-              </div>
-              <div className="chip-grid">
-                {baseMods.essences.slice(0, 14).map((ess) => (
-                  <button
-                    key={ess}
-                    className={`chip ${spec.essences.includes(ess) ? "on" : ""}`}
-                    onClick={() => toggleEssence(ess)}
-                  >
-                    {ess}
-                  </button>
-                ))}
-              </div>
+          {!isTabletBase ? (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, marginBottom: 8 }}>
+              <button
+                className={`chip ${methodMode === "auto" ? "on" : ""}`}
+                style={{ padding: "6px 7px", textAlign: "center" }}
+                onClick={() => applyMethodMode("auto")}
+                title="Recommended: all standard PoE2 1.0 orbs, Omens, Desecration, Fracturing Orb & Essences — solver automatically ignores overpriced ones"
+              >
+                <div style={{ fontWeight: 700, fontSize: 11.5 }}>Auto / Endgame</div>
+                <div style={{ fontSize: 10, opacity: 0.78 }}>Recommended</div>
+              </button>
+              <button
+                className={`chip ${methodMode === "budget" ? "on" : ""}`}
+                style={{ padding: "6px 7px", textAlign: "center" }}
+                onClick={() => applyMethodMode("budget")}
+                title="Simple cheap crafting: basic & greater orbs + Desecration + Essences (no multi-divine Omens)"
+              >
+                <div style={{ fontWeight: 700, fontSize: 11.5 }}>Budget / Simple</div>
+                <div style={{ fontSize: 10, opacity: 0.78 }}>No div Omens</div>
+              </button>
+              <button
+                className={`chip ${methodMode === "full" ? "on" : ""}`}
+                style={{ padding: "6px 7px", textAlign: "center" }}
+                onClick={() => applyMethodMode("full")}
+                title="Includes PoE2 1.0 Conquerors mechanics: Forgemarks, Sanguar Upgrade, Bloodvial Reforge"
+              >
+                <div style={{ fontWeight: 700, fontSize: 11.5 }}>Full 1.0</div>
+                <div style={{ fontSize: 10, opacity: 0.78 }}>+ Forgemarks</div>
+              </button>
+            </div>
+          ) : (
+            <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 8 }}>
+              Precursor Tablets automatically restrict to legal 2P/2S Tablet orbs.
             </div>
           )}
 
-          <div style={{ marginTop: 14, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+          <button
+            className="recovery-toggle"
+            style={{
+              border: "1px solid var(--border)",
+              borderRadius: 7,
+              marginBottom: showAdvancedMethods ? 8 : 0,
+            }}
+            onClick={() => setShowAdvancedMethods((v) => !v)}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              {showAdvancedMethods ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Advanced: Customize individual orbs &amp; essences ({spec.enabled_methods.length} methods
+              {spec.essences.length > 0 ? `, ${spec.essences.length} essences` : ""})
+            </span>
+          </button>
+
+          {showAdvancedMethods && (
+            <div>
+              <div className="chip-grid">
+                {visibleMethods.map((m) => (
+                  <button
+                    key={m.id}
+                    className={`chip ${spec.enabled_methods.includes(m.id) ? "on" : ""}`}
+                    onClick={() => toggleMethod(m.id)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              {!isTabletBase && baseMods && baseMods.essences.length > 0 && (
+                <div style={{ marginTop: 10 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>
+                    Compatible Essences for {spec.base_item} ({spec.essences.length} active)
+                  </div>
+                  <div className="chip-grid" style={{ maxHeight: 130, overflowY: "auto" }}>
+                    {baseMods.essences.map((ess) => (
+                      <button
+                        key={ess}
+                        className={`chip ${spec.essences.includes(ess) ? "on" : ""}`}
+                        onClick={() => toggleEssence(ess)}
+                      >
+                        {ess}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div style={{ marginTop: 12, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <span style={{ fontSize: 11.5, color: "var(--muted)" }}>State Cap:</span>
               <input
@@ -936,7 +1235,10 @@ export function VisualPlannerTab({
             </div>
             <button
               className="btn btn-primary"
-              disabled={solving || spec.goal.all_of.length === 0}
+              disabled={
+                solving ||
+                (spec.goal.all_of.length === 0 && (spec.goal.at_least_groups?.length ?? 0) === 0)
+              }
               onClick={handleSolve}
             >
               <Play size={14} />
@@ -1144,7 +1446,10 @@ export function VisualPlannerTab({
                 {/* Phase-Grouped Steps */}
                 <PlaybookPhases
                   rows={solution.playbook}
-                  totalTargets={spec.goal.all_of.length}
+                  totalTargets={
+                    spec.goal.all_of.length +
+                    (spec.goal.at_least_groups ?? []).reduce((acc, g) => acc + g.k, 0)
+                  }
                   prices={prices}
                   showRawStates={showRawStates}
                 />
