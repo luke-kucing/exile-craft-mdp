@@ -1959,6 +1959,23 @@ pub fn min_remaining_clicks(state: CraftState, pool: &ModPool, spec: &CraftSpec)
     needed_mods.div_ceil(max_mods_per_click).max(1)
 }
 
+/// Reusable precomputed strictly admissible heuristic evaluator (`0.0 <= h(s) <= V*(s)`).
+///
+/// Construct once per `(ModPool, ActionEngine)` solve for O(1) heuristic lookups across states.
+#[derive(Debug, Clone)]
+pub struct AdmissibleHeuristic(HeuristicContext);
+
+impl AdmissibleHeuristic {
+    pub fn new(pool: &ModPool, engine: &ActionEngine) -> Self {
+        Self(HeuristicContext::new(pool, engine))
+    }
+
+    #[inline]
+    pub fn evaluate(&self, state: CraftState, pool: &ModPool, spec: &CraftSpec) -> f64 {
+        self.0.evaluate(state, pool, spec)
+    }
+}
+
 /// Strict admissible lower-bound heuristic `0.0 <= h(s) <= V*(s)`.
 ///
 /// Combines the click-floor bound with a probability-aware Lyapunov supermartingale lower bound
@@ -2020,6 +2037,31 @@ fn filter_guided_actions(
         .collect()
 }
 
+/// Expand legal actions from `state`, applying optional `transform_actions` (with non-empty and
+/// non-reset safety fallback) followed by optional `guidance.allow_action`.
+fn expand_guided_actions(
+    pool: &ModPool,
+    engine: &ActionEngine,
+    state: CraftState,
+    guidance: Option<&LaoStarGuidance<'_>>,
+    transform_actions: Option<&dyn Fn(CraftState, Vec<CraftAction>) -> Vec<CraftAction>>,
+) -> Vec<CraftAction> {
+    let mut raw_actions = engine.actions_from(pool, state);
+    if let Some(tf) = transform_actions
+        && !raw_actions.is_empty()
+    {
+        let had_non_reset = raw_actions.iter().any(|a| !a.is_reset);
+        let transformed = tf(state, raw_actions);
+        let has_non_reset = transformed.iter().any(|a| !a.is_reset);
+        if transformed.is_empty() || (had_non_reset && !has_non_reset) {
+            raw_actions = engine.actions_from(pool, state);
+        } else {
+            raw_actions = transformed;
+        }
+    }
+    filter_guided_actions(state, raw_actions, guidance)
+}
+
 /// Solve the Stochastic Shortest Path crafting MDP via Heuristic-Steered LAO*.
 ///
 /// Expands only states reachable under promising greedy policies while maintaining exact
@@ -2044,6 +2086,19 @@ pub fn solve_lao_star_with_guidance(
     start_state: CraftState,
     max_states: Option<usize>,
     guidance: Option<&LaoStarGuidance<'_>>,
+) -> Result<LaoStarResult> {
+    solve_lao_star_steered(pool, engine, start_state, max_states, guidance, None)
+}
+
+/// Solve the Stochastic Shortest Path crafting MDP via Heuristic-Steered LAO* with optional
+/// guidance AND an optional per-state action ranking/pruning transform (`transform_actions`).
+pub fn solve_lao_star_steered(
+    pool: &ModPool,
+    engine: &ActionEngine,
+    start_state: CraftState,
+    max_states: Option<usize>,
+    guidance: Option<&LaoStarGuidance<'_>>,
+    transform_actions: Option<&dyn Fn(CraftState, Vec<CraftAction>) -> Vec<CraftAction>>,
 ) -> Result<LaoStarResult> {
     let h_ctx = HeuristicContext::new(pool, engine);
     let limit = max_states.unwrap_or(usize::MAX);
@@ -2246,10 +2301,12 @@ pub fn solve_lao_star_with_guidance(
                 if expanded_non_goal_count + goal_count >= effective_cap {
                     break;
                 }
-                let raw_actions = filter_guided_actions(
+                let raw_actions = expand_guided_actions(
+                    pool,
+                    engine,
                     states[sid],
-                    engine.actions_from(pool, states[sid]),
                     guidance,
+                    transform_actions,
                 );
                 let mut indexed = Vec::with_capacity(raw_actions.len());
                 for act in raw_actions {
@@ -2539,10 +2596,12 @@ pub fn solve_lao_star_with_guidance(
             None
         };
         for fid in added_boundary {
-            let raw_actions = filter_guided_actions(
+            let raw_actions = expand_guided_actions(
+                pool,
+                engine,
                 states[fid],
-                engine.actions_from(pool, states[fid]),
                 guidance,
+                transform_actions,
             );
             let mut indexed = Vec::new();
             for act in raw_actions {

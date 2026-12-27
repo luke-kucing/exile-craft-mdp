@@ -24,7 +24,9 @@ use exile_craft_mdp::engine::state::CraftState;
 use exile_craft_mdp::service::CraftService;
 use exile_craft_mdp::solver::analytics::{analyze_policy, run_mechanic_ablation};
 use exile_craft_mdp::solver::benchmark::{
-    format_bench_markdown, format_pareto_markdown, run_pareto_sweep, run_solver_benchmark,
+    format_bench_markdown, format_kumo_export_markdown, format_pareto_markdown,
+    format_train_steering_markdown, run_export_kumo, run_pareto_sweep, run_solver_benchmark,
+    run_train_steering,
 };
 use exile_craft_mdp::solver::graph::{IndexedTransition, MdpGraph};
 use exile_craft_mdp::solver::policy_iteration::solve_policy_iteration;
@@ -214,6 +216,52 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+
+    /// Train Model A (`SteeringModel`) on solved benchmark crafts with optional LOCO evaluation
+    TrainSteering {
+        /// Output path for the trained SteeringModel JSON
+        #[arg(long, default_value = "data/models/action_steering_v1.json")]
+        out: PathBuf,
+
+        /// State cap per craft solve when collecting training groups
+        #[arg(long, default_value_t = 4000)]
+        cap: usize,
+
+        /// Maximum `(state, actions, Q*)` training groups collected per craft across economy regimes
+        #[arg(long, default_value_t = 1200)]
+        max_groups_per_craft: usize,
+
+        /// Skip Leave-One-Craft-Out (LOCO) zero-shot evaluation
+        #[arg(long)]
+        skip_loco: bool,
+
+        /// Optional substring filter on benchmark case ID or label
+        #[arg(long)]
+        filter: Option<String>,
+    },
+
+    /// Export 5-file Kumo relational rollout dataset and fit ConcreteResidualModel
+    ExportKumo {
+        /// Output directory for Kumo CSVs, manifest, and residual model JSON
+        #[arg(long, default_value = "data/craftbench/kumo_v1")]
+        out_dir: PathBuf,
+
+        /// Concrete Monte Carlo rollout episodes per craft
+        #[arg(long, default_value_t = 250)]
+        rollouts: usize,
+
+        /// State cap per craft solve (LAO* with method pruning)
+        #[arg(long, default_value_t = 4000)]
+        cap: usize,
+
+        /// Deterministic RNG seed
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+
+        /// Optional substring filter on benchmark case ID or label
+        #[arg(long)]
+        filter: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -338,6 +386,51 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // `train-steering` collects multi-economy Q* groups, evaluates LOCO zero-shot recall, and saves Model A.
+    if let Commands::TrainSteering {
+        out,
+        cap,
+        max_groups_per_craft,
+        skip_loco,
+        filter,
+    } = cli.command
+    {
+        let svc = CraftService::new(CraftService::discover_root())?;
+        let report = run_train_steering(
+            &svc,
+            cap,
+            max_groups_per_craft,
+            !skip_loco,
+            filter.as_deref(),
+            &out,
+        )?;
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print!("{}", format_train_steering_markdown(&report));
+        }
+        return Ok(());
+    }
+
+    // `export-kumo` exports the 5-file relational dataset + Model B concrete residual estimator.
+    if let Commands::ExportKumo {
+        out_dir,
+        rollouts,
+        cap,
+        seed,
+        filter,
+    } = cli.command
+    {
+        let svc = CraftService::new(CraftService::discover_root())?;
+        let manifest = run_export_kumo(&svc, &out_dir, rollouts, cap, seed, filter.as_deref())?;
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&manifest)?);
+        } else {
+            print!("{}", format_kumo_export_markdown(&out_dir, &manifest));
+        }
+        return Ok(());
+    }
+
     let dataset = RepoeDataset::load(&cli.repoe_dir, cli.weights.as_deref())?;
 
     let load_prices = |game: GameMode| -> Result<PriceTable> {
@@ -436,7 +529,9 @@ fn main() -> Result<()> {
         }
         Commands::SyncData { .. }
         | Commands::BenchSolvers { .. }
-        | Commands::BenchPareto { .. } => {
+        | Commands::BenchPareto { .. }
+        | Commands::TrainSteering { .. }
+        | Commands::ExportKumo { .. } => {
             unreachable!("handled before RepoeDataset::load")
         }
     }

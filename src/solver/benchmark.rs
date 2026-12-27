@@ -1,7 +1,10 @@
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -13,7 +16,22 @@ use crate::service::{CompileGoalRequest, CraftService, PresetSummary, prune_irre
 use crate::solver::graph::MdpGraph;
 use crate::solver::lao_star::solve_lao_star;
 use crate::solver::late_refinement::{LateRefinementConfig, solve_late_refinement};
-use crate::solver::policy_iteration::solve_policy_iteration;
+use crate::solver::policy_iteration::{PolicySolution, solve_policy_iteration};
+use crate::solver::residual::{
+    ConcreteResidualModel, DEFAULT_RIDGE_LAMBDA, KumoExportManifest, ResidualSample,
+    SolvedCraftInput, collect_concrete_residual_samples, export_kumo_relational_bundle,
+};
+use crate::solver::steering::{
+    StateActionGroup, SteeringModel, SteeringTrainConfig, SteeringTrainMetrics,
+    collect_training_groups_from_solution, evaluate_steering_groups, solve_steered_lao_star,
+    train_steering_model,
+};
+
+/// Default relative path for the trained Phase 3 Model A action-steering prior.
+pub const DEFAULT_STEERING_MODEL_REL: &str = "data/models/action_steering_v1.json";
+
+/// Default Top-K action budget for `BenchStrategy::SteeredLaoStar`.
+pub const DEFAULT_STEERING_TOP_K: usize = 8;
 
 /// Solver strategy evaluated by the PoE2-CraftBench benchmark harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -29,6 +47,8 @@ pub enum BenchStrategy {
     LaoStarPruned,
     /// Goal-pruned Price-Conditioned Late-Milestone Refinement capped at `cap`.
     LateRefinement,
+    /// Goal-pruned Certified Top-K Neural-Steered LAO* capped at `cap`.
+    SteeredLaoStar,
     /// High-cap goal-pruned BFS oracle baseline capped at `oracle_cap`.
     BfsOracle,
 }
@@ -40,6 +60,7 @@ impl BenchStrategy {
         BenchStrategy::LaoStar,
         BenchStrategy::LaoStarPruned,
         BenchStrategy::LateRefinement,
+        BenchStrategy::SteeredLaoStar,
         BenchStrategy::BfsOracle,
     ];
 
@@ -50,6 +71,7 @@ impl BenchStrategy {
             BenchStrategy::LaoStar => "lao_star",
             BenchStrategy::LaoStarPruned => "lao_star_pruned",
             BenchStrategy::LateRefinement => "late_refinement",
+            BenchStrategy::SteeredLaoStar => "steered_lao_star",
             BenchStrategy::BfsOracle => "bfs_oracle",
         }
     }
@@ -60,6 +82,7 @@ impl BenchStrategy {
             BenchStrategy::BfsPruned
             | BenchStrategy::LaoStarPruned
             | BenchStrategy::LateRefinement
+            | BenchStrategy::SteeredLaoStar
             | BenchStrategy::BfsOracle => true,
         }
     }
@@ -70,7 +93,8 @@ impl BenchStrategy {
             | BenchStrategy::BfsPruned
             | BenchStrategy::LaoStar
             | BenchStrategy::LaoStarPruned
-            | BenchStrategy::LateRefinement => cap,
+            | BenchStrategy::LateRefinement
+            | BenchStrategy::SteeredLaoStar => cap,
             BenchStrategy::BfsOracle => oracle_cap,
         }
     }
@@ -214,6 +238,7 @@ enum BaseSolveOutcome {
     },
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve_base_with_strategy(
     strategy: BenchStrategy,
     dataset: &RepoeDataset,
@@ -224,6 +249,7 @@ fn solve_base_with_strategy(
     limit: usize,
     track_w: bool,
     track_h: bool,
+    steering_model: Option<&SteeringModel>,
 ) -> Result<BaseSolveOutcome> {
     let start_state = pool.state_from_buy_in_base(base, spec, track_w, track_h)?;
 
@@ -345,9 +371,56 @@ fn solve_base_with_strategy(
                 }),
             }
         }
+        BenchStrategy::SteeredLaoStar => {
+            let model = steering_model.ok_or_else(|| {
+                anyhow!("BenchStrategy::SteeredLaoStar requires a loaded SteeringModel")
+            })?;
+            let engine =
+                ActionEngine::new(dataset, pool, spec, prices.clone(), start_state, base.cost);
+            match solve_steered_lao_star(
+                pool,
+                &engine,
+                start_state,
+                Some(limit),
+                model,
+                DEFAULT_STEERING_TOP_K,
+            ) {
+                Ok(res) => {
+                    let states = res.graph.num_states();
+                    let edges = res.graph.num_edges();
+                    let total_ev_div = base.cost + res.solution.start_cost(&res.graph);
+                    let first_action = res
+                        .solution
+                        .start_action_name(&res.graph)
+                        .unwrap_or("GOAL")
+                        .to_string();
+                    Ok(BaseSolveOutcome::Solved(BaseEval {
+                        buy_in_name: base.name.clone(),
+                        total_ev_div,
+                        states,
+                        expanded_states: res.expanded_states,
+                        envelope_states: Some(res.envelope_states),
+                        edges,
+                        hit_cap: res.hit_state_cap,
+                        first_action,
+                        pruned_dimensions: Vec::new(),
+                    }))
+                }
+                Err(err) => Ok(BaseSolveOutcome::Failed {
+                    buy_in_name: base.name.clone(),
+                    states: 0,
+                    expanded_states: 0,
+                    envelope_states: None,
+                    edges: 0,
+                    hit_cap: false,
+                    reason: err.to_string(),
+                }),
+            }
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_case_strategy(
     case: &BenchCaseDef,
     strategy: BenchStrategy,
@@ -357,6 +430,7 @@ fn run_case_strategy(
     prices: &PriceTable,
     cap: usize,
     oracle_cap: usize,
+    steering_model: Option<&SteeringModel>,
 ) -> Result<SolverBenchRow> {
     let t0 = Instant::now();
     let mut spec = base_spec.clone();
@@ -389,7 +463,16 @@ fn run_case_strategy(
         .par_iter()
         .map(|b| {
             solve_base_with_strategy(
-                strategy, dataset, pool, &spec, prices, b, limit, track_w, track_h,
+                strategy,
+                dataset,
+                pool,
+                &spec,
+                prices,
+                b,
+                limit,
+                track_w,
+                track_h,
+                steering_model,
             )
         })
         .collect::<Result<Vec<_>>>()?;
@@ -557,11 +640,31 @@ fn load_preset_map(
 }
 
 /// Run the curated PoE2-CraftBench solver benchmark suite across all strategies.
+///
+/// Automatically loads `data/models/action_steering_v1.json` relative to `svc.root_dir()` when
+/// present so `BenchStrategy::SteeredLaoStar` is included alongside the Phase 0–2 baselines.
 pub fn run_solver_benchmark(
     svc: &CraftService,
     cap: usize,
     oracle_cap: usize,
     filter: Option<&str>,
+) -> Result<SolverBenchReport> {
+    let default_model_path = svc.root_dir().join(DEFAULT_STEERING_MODEL_REL);
+    let loaded_model = if default_model_path.exists() {
+        Some(SteeringModel::load(&default_model_path)?)
+    } else {
+        None
+    };
+    run_solver_benchmark_with_model(svc, cap, oracle_cap, filter, loaded_model.as_ref())
+}
+
+/// Run the curated PoE2-CraftBench solver benchmark suite with an explicit optional `SteeringModel`.
+pub fn run_solver_benchmark_with_model(
+    svc: &CraftService,
+    cap: usize,
+    oracle_cap: usize,
+    filter: Option<&str>,
+    steering_model: Option<&SteeringModel>,
 ) -> Result<SolverBenchReport> {
     if cap == 0 || oracle_cap == 0 {
         anyhow::bail!("benchmark state caps must be > 0 (got cap={cap}, oracle_cap={oracle_cap})");
@@ -570,8 +673,14 @@ pub fn run_solver_benchmark(
     let selected = select_bench_cases(filter)?;
     let preset_map = load_preset_map(svc, &selected)?;
 
+    let strategies: Vec<BenchStrategy> = BenchStrategy::ALL
+        .iter()
+        .copied()
+        .filter(|s| *s != BenchStrategy::SteeredLaoStar || steering_model.is_some())
+        .collect();
+
     let prices = svc.current_price_table();
-    let mut rows = Vec::with_capacity(selected.len() * BenchStrategy::ALL.len());
+    let mut rows = Vec::with_capacity(selected.len() * strategies.len());
 
     for case in &selected {
         let (base_spec, explicit_dir) = resolve_case_spec(svc, case, &preset_map)?;
@@ -580,8 +689,8 @@ pub fn run_solver_benchmark(
             svc.resolve_dataset_for_spec(&base_spec, explicit_dir.as_deref())?;
         let pool = ModPool::build(&dataset, &base_spec)?;
 
-        let mut case_rows = Vec::with_capacity(BenchStrategy::ALL.len());
-        for &strategy in BenchStrategy::ALL {
+        let mut case_rows = Vec::with_capacity(strategies.len());
+        for &strategy in &strategies {
             let row = run_case_strategy(
                 case,
                 strategy,
@@ -591,6 +700,7 @@ pub fn run_solver_benchmark(
                 &prices,
                 cap,
                 oracle_cap,
+                steering_model,
             )?;
             case_rows.push(row);
         }
@@ -864,6 +974,7 @@ pub fn run_pareto_sweep(
                 &regime_prices,
                 cap,
                 oracle_cap,
+                None,
             )?;
             let oracle_ev = if bfs_oracle_row.total_ev_div.is_finite() {
                 bfs_oracle_row.total_ev_div
@@ -877,6 +988,7 @@ pub fn run_pareto_sweep(
                     &regime_prices,
                     oracle_cap,
                     oracle_cap,
+                    None,
                 )?;
                 lao_oracle_row.total_ev_div
             };
@@ -1036,6 +1148,497 @@ pub fn format_pareto_markdown(report: &ParetoSweepReport) -> String {
     out
 }
 
+/// Single Leave-One-Craft-Out (LOCO) zero-shot evaluation fold for `SteeringModel`.
+#[derive(Debug, Clone, Serialize)]
+pub struct LocoFoldRow {
+    pub craft_id: String,
+    pub heldout_groups: usize,
+    pub top1_recall: f64,
+    pub top3_recall: f64,
+    pub top6_recall: f64,
+    pub top8_recall: f64,
+    pub mean_opt_rank: f64,
+    pub train_ms: f64,
+}
+
+/// Summary report emitted by `run_train_steering`.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrainSteeringReport {
+    pub generated_at_unix: u64,
+    pub model_path: String,
+    pub model_bytes: usize,
+    pub cap: usize,
+    pub max_groups_per_craft: usize,
+    pub crafts_collected: Vec<String>,
+    pub total_groups: usize,
+    pub loco_folds: Vec<LocoFoldRow>,
+    pub loco_mean_top1: Option<f64>,
+    pub loco_mean_top3: Option<f64>,
+    pub loco_mean_top6: Option<f64>,
+    pub loco_mean_top8: Option<f64>,
+    pub loco_mean_opt_rank: Option<f64>,
+    pub final_metrics: SteeringTrainMetrics,
+}
+
+fn effective_buy_in_bases(spec: &CraftSpec, pool: &ModPool) -> Vec<BuyInBase> {
+    if spec.buy_in_bases.is_empty() {
+        vec![BuyInBase {
+            name: format!("Clean {}", pool.base.name),
+            cost: 0.05,
+            rarity: None,
+            initial_mods: Vec::new(),
+        }]
+    } else {
+        spec.buy_in_bases.clone()
+    }
+}
+
+/// Collect multi-economy `StateActionGroup`s from solved benchmark crafts, optionally run
+/// Leave-One-Craft-Out (LOCO) zero-shot evaluation, train the full `SteeringModel`, and save it.
+pub fn run_train_steering(
+    svc: &CraftService,
+    cap: usize,
+    max_groups_per_craft: usize,
+    run_loco: bool,
+    filter: Option<&str>,
+    out_path: &Path,
+) -> Result<TrainSteeringReport> {
+    if cap == 0 {
+        anyhow::bail!("train-steering state cap must be > 0");
+    }
+    if max_groups_per_craft == 0 {
+        anyhow::bail!("max_groups_per_craft must be > 0");
+    }
+
+    let selected = select_bench_cases(filter)?;
+    let preset_map = load_preset_map(svc, &selected)?;
+    let base_prices = svc.current_price_table();
+    let per_regime_cap = (max_groups_per_craft / EconomyRegime::ALL.len()).max(1);
+
+    let mut all_groups: Vec<StateActionGroup> = Vec::new();
+    let mut crafts_collected: Vec<String> = Vec::new();
+
+    for case in &selected {
+        let (base_spec, explicit_dir) = resolve_case_spec(svc, case, &preset_map)?;
+        base_spec.validate()?;
+        let (_resolved_dir, dataset) =
+            svc.resolve_dataset_for_spec(&base_spec, explicit_dir.as_deref())?;
+        let pool = ModPool::build(&dataset, &base_spec)?;
+
+        let mut working_spec = base_spec.clone();
+        let _ = prune_irrelevant_methods(&mut working_spec, &pool, &dataset);
+        working_spec.risk.max_states = Some(cap);
+
+        let bases = effective_buy_in_bases(&working_spec, &pool);
+        let track_w = working_spec.game == GameMode::Poe2
+            && working_spec.has_method(CraftingMethod::ChaosWhittling);
+        let track_h = working_spec.game == GameMode::Poe2
+            && (working_spec.has_method(CraftingMethod::HomogenisingExalt)
+                || working_spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+        let mut craft_group_count = 0usize;
+        for &regime in EconomyRegime::ALL {
+            let regime_prices = apply_economy_regime(&base_prices, regime);
+            let solved_bases: Vec<Option<(f64, ActionEngine, crate::solver::lao_star::LaoStarResult)>> =
+                bases
+                    .par_iter()
+                    .map(|b| -> Result<_> {
+                        let start_state =
+                            pool.state_from_buy_in_base(b, &working_spec, track_w, track_h)?;
+                        let engine = ActionEngine::new(
+                            &dataset,
+                            &pool,
+                            &working_spec,
+                            regime_prices.clone(),
+                            start_state,
+                            b.cost,
+                        );
+                        match solve_lao_star(&pool, &engine, start_state, Some(cap)) {
+                            Ok(res) => {
+                                let total_ev = b.cost + res.solution.start_cost(&res.graph);
+                                Ok(Some((total_ev, engine, res)))
+                            }
+                            Err(_) => Ok(None),
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+
+            let mut valid: Vec<(f64, ActionEngine, crate::solver::lao_star::LaoStarResult)> =
+                solved_bases.into_iter().flatten().collect();
+            if valid.is_empty() {
+                continue;
+            }
+            valid.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (_, best_engine, best_res) = valid.remove(0);
+
+            let groups = collect_training_groups_from_solution(
+                case.case_id,
+                &pool,
+                &best_engine,
+                &best_res.graph,
+                &best_res.solution,
+                per_regime_cap,
+            );
+            craft_group_count += groups.len();
+            all_groups.extend(groups);
+        }
+
+        if craft_group_count > 0 {
+            crafts_collected.push(case.case_id.to_string());
+        }
+    }
+
+    if all_groups.is_empty() {
+        anyhow::bail!("no valid StateActionGroups were collected for SteeringModel training");
+    }
+
+    let cfg = SteeringTrainConfig::default();
+
+    let loco_folds: Vec<LocoFoldRow> = if run_loco && crafts_collected.len() >= 2 {
+        crafts_collected
+            .par_iter()
+            .map(|heldout_id| -> Result<LocoFoldRow> {
+                let mut train_set = Vec::new();
+                let mut val_set = Vec::new();
+                for g in &all_groups {
+                    if g.craft_id == *heldout_id {
+                        val_set.push(g.clone());
+                    } else {
+                        train_set.push(g.clone());
+                    }
+                }
+                let (fold_model, metrics) = train_steering_model(&train_set, &val_set, &cfg)?;
+                let (top1, top3, top6, top8, mean_rank) =
+                    evaluate_steering_groups(&fold_model, &val_set);
+                Ok(LocoFoldRow {
+                    craft_id: heldout_id.clone(),
+                    heldout_groups: val_set.len(),
+                    top1_recall: top1,
+                    top3_recall: top3,
+                    top6_recall: top6,
+                    top8_recall: top8,
+                    mean_opt_rank: mean_rank,
+                    train_ms: metrics.train_ms,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
+
+    let (loco_mean_top1, loco_mean_top3, loco_mean_top6, loco_mean_top8, loco_mean_opt_rank) =
+        if !loco_folds.is_empty() {
+            let n = loco_folds.len() as f64;
+            (
+                Some(loco_folds.iter().map(|r| r.top1_recall).sum::<f64>() / n),
+                Some(loco_folds.iter().map(|r| r.top3_recall).sum::<f64>() / n),
+                Some(loco_folds.iter().map(|r| r.top6_recall).sum::<f64>() / n),
+                Some(loco_folds.iter().map(|r| r.top8_recall).sum::<f64>() / n),
+                Some(loco_folds.iter().map(|r| r.mean_opt_rank).sum::<f64>() / n),
+            )
+        } else {
+            (None, None, None, None, None)
+        };
+
+    let (final_model, final_metrics) = train_steering_model(&all_groups, &[], &cfg)?;
+    final_model.save(out_path)?;
+    let model_bytes = fs::metadata(out_path)
+        .map(|m| m.len() as usize)
+        .unwrap_or(0);
+
+    let generated_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    Ok(TrainSteeringReport {
+        generated_at_unix,
+        model_path: out_path.display().to_string(),
+        model_bytes,
+        cap,
+        max_groups_per_craft,
+        crafts_collected,
+        total_groups: all_groups.len(),
+        loco_folds,
+        loco_mean_top1,
+        loco_mean_top3,
+        loco_mean_top6,
+        loco_mean_top8,
+        loco_mean_opt_rank,
+        final_metrics,
+    })
+}
+
+/// Format a `TrainSteeringReport` as a GitHub-flavored Markdown summary + LOCO table.
+pub fn format_train_steering_markdown(report: &TrainSteeringReport) -> String {
+    let mut out = String::new();
+    out.push_str("# PoE2-CraftBench Model A: Action-Steering Prior Training Report\n\n");
+    out.push_str(&format!(
+        "- **Model Saved**: `{}` ({:.1} KB)\n",
+        report.model_path,
+        report.model_bytes as f64 / 1024.0
+    ));
+    out.push_str(&format!(
+        "- **Dataset**: {} groups across {} crafts (cap={}, max_groups/craft={}, 3 economy regimes)\n",
+        report.total_groups,
+        report.crafts_collected.len(),
+        report.cap,
+        report.max_groups_per_craft
+    ));
+    out.push_str(&format!(
+        "- **Full-Model Fit**: Top-1 {:.1}% | Top-3 {:.1}% | Top-6 {:.1}% | Top-8 {:.1}% | Mean Opt Rank {:.2} ({:.1} ms)\n\n",
+        report.final_metrics.top1_recall * 100.0,
+        report.final_metrics.top3_recall * 100.0,
+        report.final_metrics.top6_recall * 100.0,
+        report.final_metrics.top8_recall * 100.0,
+        report.final_metrics.mean_opt_rank,
+        report.final_metrics.train_ms,
+    ));
+
+    if !report.loco_folds.is_empty() {
+        out.push_str("## Leave-One-Craft-Out (LOCO) Zero-Shot Evaluation\n\n");
+        out.push_str(
+            "| Held-Out Craft | Groups | Top-1 | Top-3 | Top-6 | Top-8 | Mean Opt Rank | Train (ms) |\n",
+        );
+        out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+        for f in &report.loco_folds {
+            out.push_str(&format!(
+                "| {} | {} | {:.1}% | {:.1}% | {:.1}% | {:.1}% | {:.2} | {:.1} |\n",
+                escape_md_cell(&f.craft_id),
+                f.heldout_groups,
+                f.top1_recall * 100.0,
+                f.top3_recall * 100.0,
+                f.top6_recall * 100.0,
+                f.top8_recall * 100.0,
+                f.mean_opt_rank,
+                f.train_ms,
+            ));
+        }
+        if let (Some(t1), Some(t3), Some(t6), Some(t8), Some(mr)) = (
+            report.loco_mean_top1,
+            report.loco_mean_top3,
+            report.loco_mean_top6,
+            report.loco_mean_top8,
+            report.loco_mean_opt_rank,
+        ) {
+            out.push_str(&format!(
+                "| **LOCO Macro Mean** | {} | **{:.1}%** | **{:.1}%** | **{:.1}%** | **{:.1}%** | **{:.2}** | - |\n",
+                report.total_groups,
+                t1 * 100.0,
+                t3 * 100.0,
+                t6 * 100.0,
+                t8 * 100.0,
+                mr,
+            ));
+        }
+    }
+    out
+}
+
+struct OwnedSolvedCraft {
+    craft_id: String,
+    dataset: Arc<RepoeDataset>,
+    pool: ModPool,
+    spec: CraftSpec,
+    start_base: BuyInBase,
+    graph: MdpGraph,
+    sol: PolicySolution,
+}
+
+/// Solve selected benchmark crafts via pruned LAO*, export the 5-file Kumo relational bundle,
+/// and fit/save `ConcreteResidualModel` (`concrete_residual_model.json`) in `out_dir`.
+pub fn run_export_kumo(
+    svc: &CraftService,
+    out_dir: &Path,
+    rollouts: usize,
+    cap: usize,
+    seed: u64,
+    filter: Option<&str>,
+) -> Result<KumoExportManifest> {
+    if cap == 0 {
+        anyhow::bail!("export-kumo state cap must be > 0");
+    }
+    if rollouts == 0 {
+        anyhow::bail!("export-kumo rollouts must be > 0");
+    }
+
+    let selected = select_bench_cases(filter)?;
+    let preset_map = load_preset_map(svc, &selected)?;
+    let prices = svc.current_price_table();
+
+    let mut owned_crafts: Vec<OwnedSolvedCraft> = Vec::with_capacity(selected.len());
+
+    for case in &selected {
+        let (base_spec, explicit_dir) = resolve_case_spec(svc, case, &preset_map)?;
+        base_spec.validate()?;
+        let (_resolved_dir, dataset) =
+            svc.resolve_dataset_for_spec(&base_spec, explicit_dir.as_deref())?;
+        let pool = ModPool::build(&dataset, &base_spec)?;
+
+        let mut working_spec = base_spec.clone();
+        let _ = prune_irrelevant_methods(&mut working_spec, &pool, &dataset);
+        working_spec.risk.max_states = Some(cap);
+
+        let bases = effective_buy_in_bases(&working_spec, &pool);
+        let track_w = working_spec.game == GameMode::Poe2
+            && working_spec.has_method(CraftingMethod::ChaosWhittling);
+        let track_h = working_spec.game == GameMode::Poe2
+            && (working_spec.has_method(CraftingMethod::HomogenisingExalt)
+                || working_spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+        let solved_bases: Vec<Option<(f64, BuyInBase, MdpGraph, PolicySolution)>> = bases
+            .par_iter()
+            .map(|b| -> Result<_> {
+                let start_state =
+                    pool.state_from_buy_in_base(b, &working_spec, track_w, track_h)?;
+                let engine = ActionEngine::new(
+                    &dataset,
+                    &pool,
+                    &working_spec,
+                    prices.clone(),
+                    start_state,
+                    b.cost,
+                );
+                match solve_lao_star(&pool, &engine, start_state, Some(cap)) {
+                    Ok(res) => {
+                        let total_ev = b.cost + res.solution.start_cost(&res.graph);
+                        Ok(Some((total_ev, b.clone(), res.graph, res.solution)))
+                    }
+                    Err(_) => Ok(None),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        let mut valid: Vec<(f64, BuyInBase, MdpGraph, PolicySolution)> =
+            solved_bases.into_iter().flatten().collect();
+        if valid.is_empty() {
+            continue;
+        }
+        valid.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (_, best_base, best_graph, best_sol) = valid.remove(0);
+
+        owned_crafts.push(OwnedSolvedCraft {
+            craft_id: case.case_id.to_string(),
+            dataset,
+            pool,
+            spec: working_spec,
+            start_base: best_base,
+            graph: best_graph,
+            sol: best_sol,
+        });
+    }
+
+    if owned_crafts.is_empty() {
+        anyhow::bail!("no benchmark crafts solved cleanly for Kumo relational export");
+    }
+
+    let inputs: Vec<SolvedCraftInput<'_>> = owned_crafts
+        .iter()
+        .map(|c| SolvedCraftInput {
+            craft_id: c.craft_id.as_str(),
+            dataset: &c.dataset,
+            pool: &c.pool,
+            spec: &c.spec,
+            prices: &prices,
+            start_base: &c.start_base,
+            graph: &c.graph,
+            sol: &c.sol,
+        })
+        .collect();
+
+    let manifest = export_kumo_relational_bundle(&inputs, rollouts, seed, out_dir)?;
+
+    // Also fit & persist the deployable ConcreteResidualModel JSON beside `kumo_manifest.json`.
+    let samples: Vec<ResidualSample> = inputs
+        .par_iter()
+        .enumerate()
+        .flat_map(|(ci, craft)| {
+            let ep_offset = (ci as u64) * 1_000_000;
+            let craft_seed = seed.wrapping_add((ci as u64).wrapping_mul(0x517C_C1B7_2722_0A95));
+            collect_concrete_residual_samples(craft, rollouts, ep_offset, craft_seed)
+        })
+        .collect();
+    if let Ok((residual_model, _)) =
+        ConcreteResidualModel::fit_and_evaluate(&samples, DEFAULT_RIDGE_LAMBDA)
+    {
+        let model_path = out_dir.join("concrete_residual_model.json");
+        fs::write(&model_path, residual_model.to_json()?).with_context(|| {
+            format!(
+                "failed to write ConcreteResidualModel to {}",
+                model_path.display()
+            )
+        })?;
+    }
+
+    Ok(manifest)
+}
+
+/// Format a `KumoExportManifest` as a GitHub-flavored Markdown summary.
+pub fn format_kumo_export_markdown(out_dir: &Path, manifest: &KumoExportManifest) -> String {
+    let mut out = String::new();
+    out.push_str("# PoE2-CraftBench Kumo Relational Export & Model B Residual Summary\n\n");
+    out.push_str(&format!("- **Schema Version**: `{}`\n", manifest.schema_version));
+    out.push_str(&format!("- **Output Directory**: `{}`\n", out_dir.display()));
+    out.push_str(&format!(
+        "- **Episodes**: {} / {} completed\n\n",
+        manifest.table_counts.completed_episodes, manifest.table_counts.requested_episodes
+    ));
+
+    out.push_str("## Relational Table Counts\n\n");
+    out.push_str("| Table | Rows | Primary Key |\n");
+    out.push_str("| --- | ---: | --- |\n");
+    for (table, count) in [
+        ("crafts.csv", manifest.table_counts.crafts),
+        ("currency_prices.csv", manifest.table_counts.currency_prices),
+        ("mdp_rollouts.csv", manifest.table_counts.mdp_rollouts),
+        ("rollout_mods.csv", manifest.table_counts.rollout_mods),
+    ] {
+        let pk = manifest
+            .primary_keys
+            .get(table)
+            .map(String::as_str)
+            .unwrap_or("-");
+        out.push_str(&format!("| `{table}` | {count} | `{pk}` |\n"));
+    }
+
+    if let Some(ev) = &manifest.residual_eval {
+        out.push_str("\n## Held-Out Concrete Residual Evaluation (80/20 Episode Split)\n\n");
+        out.push_str(&format!(
+            "- **Train**: {} steps ({} episodes) | **Test**: {} steps ({} episodes)\n\n",
+            ev.train_steps, ev.train_episodes, ev.test_steps, ev.test_episodes
+        ));
+        out.push_str("| Metric | Raw Abstract MDP | Residual-Corrected | Improvement |\n");
+        out.push_str("| --- | ---: | ---: | ---: |\n");
+        out.push_str(&format!(
+            "| MAE (div) | {:.4} | {:.4} | {:+.2}% |\n",
+            ev.raw_mdp_mae,
+            ev.corrected_mae,
+            if ev.raw_mdp_mae > 1e-12 {
+                100.0 * (ev.raw_mdp_mae - ev.corrected_mae) / ev.raw_mdp_mae
+            } else {
+                0.0
+            }
+        ));
+        out.push_str(&format!(
+            "| RMSE (div) | {:.4} | {:.4} | {:+.2}% |\n",
+            ev.raw_mdp_rmse, ev.corrected_rmse, ev.rmse_reduction_pct
+        ));
+        out.push_str(&format!(
+            "| Mean Bias (div) | {:+.4} | {:+.4} | {:+.2}% (|Bias|) |\n",
+            ev.raw_mdp_bias, ev.corrected_bias, ev.bias_reduction_pct
+        ));
+        if !ev.top_feature_weights.is_empty() {
+            out.push_str("\n### Top Standardized Residual Feature Weights\n\n");
+            out.push_str("| Feature | Weight (div / σ) |\n");
+            out.push_str("| --- | ---: |\n");
+            for (name, w) in ev.top_feature_weights.iter().take(6) {
+                out.push_str(&format!("| `{}` | {:+.4} |\n", escape_md_cell(name), w));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1049,7 +1652,13 @@ mod tests {
 
         assert_eq!(report.cap, 4_000);
         assert_eq!(report.oracle_cap, 12_000);
-        assert_eq!(report.rows.len(), BenchStrategy::ALL.len());
+        let has_model = svc.root_dir().join(DEFAULT_STEERING_MODEL_REL).exists();
+        let expected_rows = if has_model {
+            BenchStrategy::ALL.len()
+        } else {
+            BenchStrategy::ALL.len() - 1
+        };
+        assert_eq!(report.rows.len(), expected_rows);
 
         for row in &report.rows {
             assert_eq!(row.case_id, "poe2_ritual_tablet_rerolls");

@@ -6,6 +6,8 @@ pub mod late_refinement;
 pub mod optimal_stopping;
 pub mod policy_iteration;
 pub mod profiler;
+pub mod residual;
 pub mod risk;
 pub mod sensitivity;
+pub mod steering;
 pub mod validator;
