@@ -49,57 +49,69 @@ fn extract_numbers(s: &str) -> Vec<i64> {
 /// Returns `Some(score)` if it semantically matches the mod's stat IDs or group, higher is better.
 fn semantic_stat_score(clean_lower: &str, m: &ModDef, nums: &[i64]) -> Option<i32> {
     // Table of canonical PoE1/PoE2 stat-id / group -> required phrase keywords on real Ctrl+C lines.
-    let checks: &[(&[&str], &[&str], &[&str])] = &[
-        // (stat_id_or_group_substrings, all_required_phrases, forbidden_phrases)
-        (&["ignite_magnitude", "ignitemagnitude"], &["ignite magnitude"], &[]),
-        (&["ailment_magnitude", "ailmentmagnitude", "ailmenteffect"], &["magnitude of ailments"], &["bleed", "poison", "ignite"]),
-        (&["bleed_magnitude", "bleedmagnitude"], &["magnitude of bleeding"], &[]),
-        (&["poison_magnitude", "poisonmagnitude"], &["magnitude of poison"], &[]),
-        (&["damaging_ailments_faster", "fasterailments"], &["damaging ailments", "faster"], &[]),
-        (&["apply_haunted", "haunted"], &["haunted"], &[]),
-        (&["local_physical_damage_+%", "localphysicaldamagepercent"], &["increased physical damage"], &["accuracy"]),
-        (&["hybrid_phys", "localincreasedphysicaldamagepercentandaccuracy"], &["increased physical damage", "accuracy"], &[]),
-        (&["local_added_phys", "localaddedphysicaldamage"], &["adds", "physical damage"], &["to attacks"]),
-        (&["attack_added_phys", "addedphysicaldamagetoattacks"], &["adds", "physical damage to attacks"], &[]),
-        (&["attack_added_fire", "addedfiredamagetoattacks"], &["adds", "fire damage to attacks"], &[]),
-        (&["attack_added_cold", "addedcolddamagetoattacks"], &["adds", "cold damage to attacks"], &[]),
-        (&["attack_added_light", "addedlightningdamagetoattacks"], &["adds", "lightning damage to attacks"], &[]),
-        (&["extra_phys", "gainextraphys"], &["as extra physical damage"], &[]),
-        (&["extra_lightning", "gainextralightning"], &["as extra lightning damage"], &[]),
-        (&["trap_skills", "trapskilllevel"], &["level of all", "trap skills"], &[]),
-        (&["attack_skills", "attackskilllevel"], &["level of all", "attack skills"], &[]),
-        (&["melee_skills", "meleeskilllevel"], &["level of all", "melee skills"], &[]),
-        (&["lightning_spell_skills", "lightningspelllevel"], &["level of all", "lightning spell skills"], &[]),
-        (&["spell_skills", "spellskilllevel"], &["level of all", "spell skills"], &["lightning", "fire", "cold"]),
-        (&["base_maximum_life", "increasedlife"], &["maximum life"], &["energy shield", "armour", "evasion", "%"]),
-        (&["base_maximum_mana", "increasedmana"], &["maximum mana"], &["%"]),
-        (&["local_energy_shield_+%", "defencespercent"], &["increased energy shield"], &["life", "stun"]),
-        (&["local_energy_shield", "baselocaldefences"], &["to maximum energy shield"], &["%"]),
-        (&["hybrid_es_life", "hybriddefenceslife", "hybridenergyshield"], &["energy shield", "life"], &[]),
-        (&["fire_res", "fireresistance"], &["fire resistance"], &["chaos"]),
-        (&["cold_res", "coldresistance"], &["cold resistance"], &["chaos"]),
-        (&["light_res", "lightningresistance"], &["lightning resistance"], &["chaos"]),
-        (&["chaos_res", "chaosresistance"], &["chaos resistance"], &["fire", "cold", "lightning"]),
-        (&["attack_speed", "increasedattackspeed"], &["increased attack speed"], &[]),
-        (&["cast_speed", "castspeed"], &["increased cast speed"], &[]),
-        (&["crit_dmg", "criticaldamagebonus"], &["critical damage bonus"], &[]),
-        (&["crit_chance", "criticalstrikechance"], &["critical", "chance"], &[]),
-        (&["accuracy", "increasedaccuracy"], &["to accuracy rating"], &["physical damage"]),
-        (&["rarity", "itemfoundrarity"], &["rarity of items found"], &[]),
-        (&["spirit", "increasedspirit"], &["to spirit"], &[]),
-        (&["spell_damage", "spelldamage"], &["increased spell damage"], &[]),
-        (&["intelligence", "int"], &["to intelligence"], &[]),
-        (&["strength", "str"], &["to strength"], &[]),
-        (&["dexterity", "dex"], &["to dexterity"], &[]),
-        (&["impale", "bloodforgedimpaleextract"], &["impale"], &[]),
+    // Note: prevent false positives on hybrid/penetration/companion/minion mods via `forbid_group_pats`!
+    let checks: &[(&[&str], &[&str], &[&str], &[&str])] = &[
+        // (stat_id_or_group_substrings, forbid_group_substrings, all_required_phrases, forbidden_phrases)
+        (&["ignite_magnitude", "ignitemagnitude"], &[], &["ignite magnitude"], &[]),
+        (&["ailment_magnitude", "ailmentmagnitude", "ailmenteffect"], &["companion", "minion"], &["magnitude of ailments"], &["bleed", "poison", "ignite"]),
+        (&["bleed_magnitude", "bleedmagnitude"], &[], &["magnitude of bleeding"], &[]),
+        (&["poison_magnitude", "poisonmagnitude"], &[], &["magnitude of poison"], &[]),
+        (&["damaging_ailments_faster", "fasterailments"], &[], &["damaging ailments", "faster"], &[]),
+        (&["apply_haunted", "haunted"], &[], &["haunted"], &[]),
+        (&["local_physical_damage_+%", "localphysicaldamagepercent"], &["accuracy", "hybrid"], &["increased physical damage"], &["accuracy"]),
+        (&["hybrid_phys", "localincreasedphysicaldamagepercentandaccuracy"], &[], &["increased physical damage", "accuracy"], &[]),
+        (&["local_added_phys", "localaddedphysicaldamage", "physicaldamage"], &["percent", "extra", "accuracy", "leech", "thorns", "reflect", "reduction", "overtime", "taken", "convert", "minion", "companion", "totem", "bleed", "poison"], &["adds", "physical damage"], &["to attacks"]),
+        (&["attack_added_phys", "addedphysicaldamagetoattacks"], &[], &["adds", "physical damage to attacks"], &[]),
+        (&["attack_added_fire", "addedfiredamagetoattacks"], &[], &["adds", "fire damage to attacks"], &[]),
+        (&["attack_added_cold", "addedcolddamagetoattacks"], &[], &["adds", "cold damage to attacks"], &[]),
+        (&["attack_added_light", "addedlightningdamagetoattacks"], &[], &["adds", "lightning damage to attacks"], &[]),
+        (&["extra_phys", "gainextraphys"], &[], &["as extra physical damage"], &[]),
+        (&["extra_lightning", "gainextralightning"], &[], &["as extra lightning damage"], &[]),
+        (&["trap_skills", "trapskilllevel"], &[], &["level of all", "trap skills"], &[]),
+        (&["attack_skills", "attackskilllevel"], &[], &["level of all", "attack skills"], &[]),
+        (&["melee_skills", "meleeskilllevel"], &[], &["level of all", "melee skills"], &[]),
+        (&["lightning_spell_skills", "lightningspelllevel"], &[], &["level of all", "lightning spell skills"], &[]),
+        (&["spell_skills", "spellskilllevel"], &[], &["level of all", "spell skills"], &["lightning", "fire", "cold"]),
+        (&["base_maximum_life", "increasedlife"], &["defences", "hybrid", "regen", "leech"], &["maximum life"], &["energy shield", "armour", "evasion", "%"]),
+        (&["base_maximum_mana", "increasedmana"], &["regen", "cost", "leech"], &["maximum mana"], &["%"]),
+        (&["local_energy_shield_+%", "defencespercent"], &["andlife", "anddefencepercent"], &["increased energy shield"], &["life", "stun"]),
+        (&["local_energy_shield", "baselocaldefences"], &["percent", "andlife"], &["to maximum energy shield"], &["%"]),
+        (&["hybrid_es_life", "hybriddefenceslife", "hybridenergyshield", "baselocaldefencesanddefencepercent"], &[], &["energy shield", "stun"], &[]),
+        (&["hybrid_es_life", "hybriddefenceslife", "baselocaldefencesandlife"], &[], &["energy shield", "life"], &[]),
+        (&["fire_res", "fireresistance"], &["penetration", "chaos", "minion", "companion"], &["fire resistance"], &["chaos", "penetrate"]),
+        (&["cold_res", "coldresistance"], &["penetration", "chaos", "minion", "companion"], &["cold resistance"], &["chaos", "penetrate"]),
+        (&["light_res", "lightningresistance"], &["penetration", "chaos", "minion", "companion"], &["lightning resistance"], &["chaos", "penetrate"]),
+        (&["chaos_res", "chaosresistance"], &["penetration", "fire", "cold", "lightning", "minion"], &["chaos resistance"], &["fire", "cold", "lightning", "penetrate"]),
+        (&["attack_speed", "increasedattackspeed"], &["companion", "minion", "totem", "onkill", "recently", "while"], &["increased attack speed"], &["companion", "minion", "on kill", "recently"]),
+        (&["cast_speed", "castspeed"], &["companion", "minion"], &["increased cast speed"], &["companion", "minion"]),
+        (&["crit_dmg", "criticaldamagebonus", "criticalstrikemultiplier"], &["companion", "minion"], &["critical damage bonus"], &[]),
+        (&["crit_chance", "criticalstrikechance"], &["companion", "minion", "takecritical"], &["critical", "chance"], &["take"]),
+        (&["accuracy", "increasedaccuracy"], &["physical", "lightradius"], &["to accuracy rating"], &["physical damage", "light radius"]),
+        (&["rarity", "itemfoundrarity"], &[], &["rarity of items found"], &[]),
+        (&["spirit", "increasedspirit", "basespirit"], &["reservation", "efficiency"], &["to spirit"], &["efficiency", "reservation"]),
+        (&["spell_damage", "spelldamage"], &["companion", "minion"], &["increased spell damage"], &[]),
+        (&["intelligence", "int"], &["requirements", "companion"], &["to intelligence"], &[]),
+        (&["strength", "str"], &["requirements", "companion"], &["to strength"], &[]),
+        (&["dexterity", "dex"], &["requirements", "companion"], &["to dexterity"], &[]),
+        (&["impale", "bloodforgedimpaleextract"], &[], &["impale"], &[]),
     ];
 
     let stat_ids: Vec<String> = m.stats.iter().map(|s| s.id.to_ascii_lowercase()).collect();
     let pg = m.primary_group.to_ascii_lowercase();
     let all_groups: Vec<String> = m.groups.iter().map(|g| g.to_ascii_lowercase()).collect();
+    let id_lower = m.id.to_ascii_lowercase();
 
     let mut matched_semantic = false;
-    for &(id_pats, req_phrases, forbid_phrases) in checks {
+    for &(id_pats, forbid_group_pats, req_phrases, forbid_phrases) in checks {
+        let forbidden_mod = forbid_group_pats.iter().any(|fp| {
+            pg.contains(fp)
+                || id_lower.contains(fp)
+                || all_groups.iter().any(|g| g.contains(fp))
+                || stat_ids.iter().any(|sid| sid.contains(fp))
+        });
+        if forbidden_mod {
+            continue;
+        }
         let mod_matches_rule = id_pats.iter().any(|p| {
             pg == *p
                 || pg.contains(p)
@@ -121,9 +133,9 @@ fn semantic_stat_score(clean_lower: &str, m: &ModDef, nums: &[i64]) -> Option<i3
         return None;
     }
 
-    // Rank candidate tiers by how accurately the numeric value falls inside `m.stats[0].min..=max`!
+    // Rank candidate tiers by how accurately the numeric values fall inside `m.stats[i].min..=max`!
     let mut score = 100i32;
-    if let (Some(val), Some(st)) = (nums.first().copied(), m.stats.first()) {
+    for (val, st) in nums.iter().copied().zip(m.stats.iter()) {
         let lo = st.min.min(st.max);
         let hi = st.min.max(st.max);
         if val >= lo && val <= hi {
@@ -248,10 +260,15 @@ fn match_mod_line<'a>(
             if is_desecrated_tag && m.is_desecrated {
                 score += 40;
             } else if !is_desecrated_tag && m.is_desecrated {
-                score -= 20;
+                score -= 25;
             }
             if is_crafted_tag && m.is_essence_only {
                 score += 40;
+            } else if !is_crafted_tag && m.is_essence_only {
+                score -= 25;
+            }
+            if m.is_bloodforged && !clean_lower.contains("bloodforged") && !clean_lower.contains("impale") {
+                score -= 25;
             }
             if best_sem.is_none_or(|(bs, _)| score > bs) {
                 best_sem = Some((score, m));
@@ -334,6 +351,8 @@ pub fn parse_clipboard_item(text: &str, pool: &ModPool) -> Result<ConcreteItem> 
     let full_base_lower = pool.base.name.to_ascii_lowercase();
     let core_base_lower = base_name_core(&pool.base.name).to_ascii_lowercase();
     let mut recognized_base = false;
+    let mut header_base_candidate: Option<String> = None;
+    let mut header_item_class: Option<String> = None;
 
     let has_separators = text.lines().any(|l| l.trim().starts_with("--------"));
     let sections: Vec<Vec<&str>> = if has_separators {
@@ -373,6 +392,15 @@ pub fn parse_clipboard_item(text: &str, pool: &ModPool) -> Result<ConcreteItem> 
                 let lo = l.to_ascii_lowercase();
                 lo.starts_with("rarity:") || lo.starts_with("item class:")
             });
+        if is_header_section {
+            for &hline in sec {
+                if let Some(cls) = hline.strip_prefix("Item Class:") {
+                    header_item_class = Some(cls.trim().to_string());
+                } else if !hline.to_ascii_lowercase().starts_with("rarity:") {
+                    header_base_candidate = Some(hline.to_string());
+                }
+            }
+        }
 
         for &line in sec {
             let lower = line.to_ascii_lowercase();
@@ -440,6 +468,18 @@ pub fn parse_clipboard_item(text: &str, pool: &ModPool) -> Result<ConcreteItem> 
                 unrecognized_lines.push(line.to_string());
             }
         }
+    }
+
+    if !recognized_base && let Some(ref pasted_base) = header_base_candidate {
+        let cls_info = header_item_class
+            .as_deref()
+            .map(|c| format!(" (Item Class: {c})"))
+            .unwrap_or_default();
+        return Err(anyhow!(
+            "base item mismatch: pasted item is '{pasted_base}'{cls_info}, but selected craft profile targets '{}' ({}). Switch the Target Craft Profile to match your item!",
+            pool.base.name,
+            pool.base.item_class
+        ));
     }
 
     if mods.is_empty() && !recognized_base {

@@ -2271,3 +2271,96 @@ fn test_full_repoe_auto_merges_1_0_essences_and_bloodforged_overlay() {
         "expected PoE2 1.0.0 Bloodforged overlay to auto-merge into full RePoE"
     );
 }
+
+/// 31. Regression guard: clipboard parser must reject base-item mismatches (e.g. pasting Sirenscale
+///     Gloves into a Gemini Bow craft profile) and must never false-match Fire Resistance ->
+///     FireResistancePenetration or Attack Speed -> CompanionAttackSpeed on full RePoE.
+#[test]
+fn test_clipboard_base_mismatch_and_full_repoe_bow_parse() {
+    use exile_craft_mdp::engine::clipboard::parse_clipboard_item;
+
+    let live_dir = std::path::Path::new("data/live/repoe");
+    if !live_dir.join("mods.json").exists() {
+        return;
+    }
+    let ds = RepoeDataset::load(live_dir, None).unwrap();
+    let spec = CraftSpec::load(std::path::Path::new(
+        "examples/poe2_gemini_bow_phys_full_repoe.toml",
+    ))
+    .unwrap();
+    let pool = ModPool::build(&ds, &spec).unwrap();
+
+    // 1. Pasting Sirenscale Gloves into a Gemini Bow profile MUST error with a clear base mismatch.
+    let gloves_clip = "\
+Item Class: Gloves
+Rarity: Rare
+Bramble Fist
+Sirenscale Gloves
+--------
+Item Level: 81
+--------
++45 to maximum Life
++22% to Fire Resistance
+24% increased Ignite Magnitude
+18% increased Attack Speed (desecrated)
++32 to Dexterity
+Haunted by Tormented Spirits (fractured)";
+
+    let err = parse_clipboard_item(gloves_clip, &pool)
+        .expect_err("pasting Sirenscale Gloves into Gemini Bow profile must return base mismatch");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("base item mismatch") && msg.contains("Sirenscale Gloves") && msg.contains("Gemini Bow"),
+        "unexpected mismatch error message: {msg}"
+    );
+
+    // 2. Pasting a real Gemini Bow on full 18.7k-mod RePoE must parse all 4 mods cleanly with 0 unrecognized
+    //    lines and NEVER match CompanionAttackSpeed or FireResistancePenetration.
+    let bow_clip = "\
+Item Class: Bows
+Rarity: Rare
+Storm Wing
+Gemini Bow
+--------
+Item Level: 82
+--------
+168% increased Physical Damage
+Adds 28 to 54 Physical Damage
+24% increased Attack Speed
++34 to Dexterity";
+
+    let parsed = parse_clipboard_item(bow_clip, &pool).expect("parse Gemini Bow clipboard");
+    assert!(
+        parsed.unrecognized_lines.is_empty(),
+        "expected 0 unrecognized lines, got {:?}",
+        parsed.unrecognized_lines
+    );
+    assert_eq!(parsed.mods.len(), 4, "expected 4 parsed mods, got {:?}", parsed.mods);
+    for m in &parsed.mods {
+        let low = format!("{} {}", m.primary_group, m.mod_id).to_ascii_lowercase();
+        assert!(
+            !low.contains("companion") && !low.contains("penetration"),
+            "false-positive mod match on Gemini Bow: {m:?}"
+        );
+    }
+    assert!(
+        parsed.mods.iter().any(|m| m.primary_group == "LocalPhysicalDamagePercent"),
+        "expected LocalPhysicalDamagePercent, got {:?}",
+        parsed.mods
+    );
+    assert!(
+        parsed.mods.iter().any(|m| m.primary_group == "PhysicalDamage"),
+        "expected PhysicalDamage (flat phys), got {:?}",
+        parsed.mods
+    );
+    assert!(
+        parsed.mods.iter().any(|m| m.primary_group == "IncreasedAttackSpeed"),
+        "expected IncreasedAttackSpeed, got {:?}",
+        parsed.mods
+    );
+    assert!(
+        parsed.mods.iter().any(|m| m.primary_group == "Dexterity"),
+        "expected Dexterity, got {:?}",
+        parsed.mods
+    );
+}

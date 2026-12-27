@@ -529,6 +529,45 @@ impl CraftService {
         })
     }
 
+    /// Resolve the richest RePoE directory that contains `spec.base_item` AND can build `ModPool`
+    /// for all target clauses in `spec` (so full-RePoE specs use `data/live/repoe` while legacy
+    /// sample-group specs cleanly fall back to their matching `data/repoe_*` folder).
+    pub fn resolve_dataset_for_spec(
+        &self,
+        spec: &CraftSpec,
+        explicit_dir: Option<&str>,
+    ) -> Result<(String, Arc<RepoeDataset>)> {
+        if let Some(dir) = explicit_dir {
+            if !dir.trim().is_empty() {
+                if let Ok(ds) = self.load_dataset(Path::new(dir)) {
+                    if ds.find_base(&spec.base_item).is_ok() && ModPool::build(&ds, spec).is_ok() {
+                        return Ok((dir.to_string(), ds));
+                    }
+                }
+            }
+        }
+        let mut best: Option<(String, Arc<RepoeDataset>, usize)> = None;
+        for dir in self.repoe_dirs() {
+            if let Ok(ds) = self.load_dataset(&dir) {
+                if ds.find_base(&spec.base_item).is_ok() && ModPool::build(&ds, spec).is_ok() {
+                    let score = ds.raw_mods.len()
+                        + if dir.file_name().and_then(|n| n.to_str()) == Some("repoe_sample") {
+                            0
+                        } else {
+                            10_000
+                        };
+                    if best.as_ref().map_or(true, |b| score > b.2) {
+                        best = Some((self.rel_path(&dir), ds, score));
+                    }
+                }
+            }
+        }
+        if let Some((rel, ds, _)) = best {
+            return Ok((rel, ds));
+        }
+        self.resolve_dataset_for_base(&spec.base_item, explicit_dir)
+    }
+
     pub fn list_presets(&self) -> Result<Vec<PresetSummary>> {
         let examples_dir = self.root_dir.join("examples");
         let mut files: Vec<PathBuf> = fs::read_dir(&examples_dir)
@@ -544,7 +583,7 @@ impl CraftService {
             let Ok(spec) = CraftSpec::load(&path) else {
                 continue;
             };
-            let Ok((repoe_dir, _)) = self.resolve_dataset_for_base(&spec.base_item, None) else {
+            let Ok((repoe_dir, _)) = self.resolve_dataset_for_spec(&spec, None) else {
                 continue;
             };
             let filename = path
@@ -695,7 +734,7 @@ impl CraftService {
         }
 
         let (_dir, dataset) =
-            self.resolve_dataset_for_base(&spec.base_item, req.repoe_dir.as_deref())?;
+            self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
         let prices = self.current_price_table();
         let pool = ModPool::build(&dataset, &spec)?;
         let unit = prices.unit.clone();
@@ -868,7 +907,7 @@ impl CraftService {
             spec.risk.max_states = Some(25_000);
         }
         let (_dir, dataset) =
-            self.resolve_dataset_for_base(&spec.base_item, req.repoe_dir.as_deref())?;
+            self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
         let prices = self.current_price_table();
         let pool = ModPool::build(&dataset, &spec)?;
 
@@ -958,7 +997,7 @@ impl CraftService {
 
                 let res = (|| -> Result<ProfitScanRow> {
                     let (_dir, dataset) =
-                        self.resolve_dataset_for_base(&spec.base_item, Some(&preset.repoe_dir))?;
+                        self.resolve_dataset_for_spec(&spec, Some(&preset.repoe_dir))?;
                     let pool = ModPool::build(&dataset, &spec)?;
                     let bases: Vec<BuyInBase> = if spec.buy_in_bases.is_empty() {
                         vec![BuyInBase {

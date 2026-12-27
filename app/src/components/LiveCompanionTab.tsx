@@ -31,6 +31,41 @@ Adds 24 to 48 Physical Damage
 +18% to Cold Resistance
 +31 to Intelligence`;
 
+const SAMPLE_BOW = `Item Class: Bows
+Rarity: Rare
+Storm Wing
+Gemini Bow
+--------
+Item Level: 82
+--------
+168% increased Physical Damage
+Adds 28 to 54 Physical Damage
+24% increased Attack Speed
++34 to Dexterity`;
+
+const SAMPLE_CHEST = `Item Class: Body Armours
+Rarity: Rare
+Aether Shroud
+Vile Robe
+--------
+Item Level: 84
+--------
++112 to maximum Energy Shield
+98% increased Energy Shield
++38% to Fire Resistance
++41 to Intelligence`;
+
+const ALL_SAMPLES = new Set([SAMPLE_GLOVES, SAMPLE_TRAP, SAMPLE_BOW, SAMPLE_CHEST]);
+
+function sampleForBase(baseItem: string): string | null {
+  const b = baseItem.toLowerCase();
+  if (b.includes("glove")) return SAMPLE_GLOVES;
+  if (b.includes("trap")) return SAMPLE_TRAP;
+  if (b.includes("bow")) return SAMPLE_BOW;
+  if (b.includes("robe") || b.includes("garb") || b.includes("raiment")) return SAMPLE_CHEST;
+  return null;
+}
+
 interface Props {
   presets: PresetSummary[];
   activePresetId: string;
@@ -61,15 +96,55 @@ export function LiveCompanionTab({
   const activeSpec: CraftSpec | undefined = useCustom && customSpec ? customSpec.spec : activePreset?.spec;
   const activeRepoeDir = useCustom && customSpec ? customSpec.repoe_dir : activePreset?.repoe_dir;
 
+  // When switching target craft profile while showing a built-in sample, auto-load the matching base sample!
+  useEffect(() => {
+    if (!activeSpec) return;
+    if (ALL_SAMPLES.has(itemText)) {
+      const matching = sampleForBase(activeSpec.base_item);
+      if (matching && matching !== itemText) {
+        setItemText(matching);
+        setResult(null);
+        setError(null);
+      }
+    }
+  }, [activeSpec?.base_item]);
+
+  // Auto-detect pasted item's base and switch preset if the active preset does NOT already match!
+  const autoMatchPresetForText = (txt: string): PresetSummary | undefined => {
+    const lo = txt.toLowerCase();
+    if (activePreset) {
+      const curCore = activePreset.base_item.split("(")[0].trim().toLowerCase();
+      if (curCore.length >= 4 && lo.includes(curCore)) {
+        return undefined;
+      }
+    }
+    const candidates = presets.filter((p) => {
+      const core = p.base_item.split("(")[0].trim().toLowerCase();
+      return core.length >= 4 && lo.includes(core);
+    });
+    const matched =
+      candidates.find((p) => p.id.includes("full_repoe")) ?? candidates[0];
+    if (matched && matched.id !== activePreset?.id) {
+      setUseCustom(false);
+      onSelectPreset(matched.id);
+      return matched;
+    }
+    return undefined;
+  };
+
   const analyze = async (textOverride?: string) => {
     const txt = (textOverride ?? itemText).trim();
-    if (!txt || !activeSpec) return;
+    if (!txt) return;
+    const autoPreset = !useCustom ? autoMatchPresetForText(txt) : undefined;
+    const specToUse = autoPreset ? autoPreset.spec : activeSpec;
+    const dirToUse = autoPreset ? autoPreset.repoe_dir : activeRepoeDir;
+    if (!specToUse) return;
     setLoading(true);
     setError(null);
     try {
       const resp = await api.adviseNext({
-        spec: activeSpec,
-        repoe_dir: activeRepoeDir,
+        spec: specToUse,
+        repoe_dir: dirToUse,
         item_text: txt,
       });
       setResult(resp);
@@ -184,6 +259,21 @@ export function LiveCompanionTab({
             <div style={{ display: "flex", gap: 6 }}>
               <button className="btn btn-sm" onClick={handleReadClipboard}>
                 Paste Clipboard
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  setItemText(SAMPLE_BOW);
+                  const bowPreset =
+                    presets.find((p) => p.id.includes("gemini_bow") && p.id.includes("full_repoe")) ??
+                    presets.find((p) => p.id.includes("gemini_bow"));
+                  if (bowPreset) {
+                    setUseCustom(false);
+                    onSelectPreset(bowPreset.id);
+                  }
+                }}
+              >
+                Sample Bow
               </button>
               <button
                 className="btn btn-sm"
