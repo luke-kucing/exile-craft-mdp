@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -140,6 +141,27 @@ pub struct MilestoneSpendRow {
     pub share_pct: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SideCompletionAnalysis {
+    pub finish_prefixes_ev: f64,
+    pub finish_suffixes_ev: f64,
+    pub harder_side: String,
+    pub difficulty_ratio: f64,
+    pub recommended_buy_side: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlipOpportunityRow {
+    pub state_label: String,
+    pub hits: usize,
+    pub has_fractured_target: bool,
+    pub remaining_craft_ev: f64,
+    pub remaining_craft_ev_formatted: String,
+    pub max_buy_price_at_breakeven: f64,
+    pub best_first_action: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SolveResponse {
     pub game: GameMode,
@@ -166,6 +188,8 @@ pub struct SolveResponse {
     pub shopping_list: Vec<ActionUsage>,
     pub cost_by_milestone: Vec<MilestoneSpendRow>,
     pub expected_steps: Option<f64>,
+    pub side_analysis: Option<SideCompletionAnalysis>,
+    pub flip_opportunities: Vec<FlipOpportunityRow>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -185,6 +209,7 @@ pub struct NextResponse {
     pub abstract_policy_value: f64,
     pub abstract_policy_value_formatted: String,
     pub solve_ms: f64,
+    pub cache_hit: bool,
     pub warnings: Vec<String>,
     pub advice: Vec<NextActionAdvice>,
 }
@@ -269,11 +294,18 @@ struct PriceState {
     fallback_keys: Vec<String>,
 }
 
+struct CachedPolicy {
+    graph: MdpGraph,
+    values: Vec<f64>,
+}
+
 /// Thread-safe application service shared by both the local Axum web server and Tauri v2 desktop/overlay app.
 pub struct CraftService {
     root_dir: PathBuf,
     datasets: RwLock<HashMap<PathBuf, Arc<RepoeDataset>>>,
     price_state: RwLock<PriceState>,
+    price_version: AtomicU64,
+    policy_cache: RwLock<HashMap<String, Arc<CachedPolicy>>>,
 }
 
 impl CraftService {
@@ -283,6 +315,8 @@ impl CraftService {
             root_dir,
             datasets: RwLock::new(HashMap::new()),
             price_state: RwLock::new(initial_prices),
+            price_version: AtomicU64::new(1),
+            policy_cache: RwLock::new(HashMap::new()),
         })
     }
 
@@ -419,6 +453,8 @@ impl CraftService {
                 }
             }
         }
+        self.price_version.fetch_add(1, Ordering::Relaxed);
+        self.policy_cache.write().unwrap().clear();
         Ok(self.get_prices())
     }
 
@@ -443,6 +479,8 @@ impl CraftService {
             let mut st = self.price_state.write().unwrap();
             *st = merged;
         }
+        self.price_version.fetch_add(1, Ordering::Relaxed);
+        self.policy_cache.write().unwrap().clear();
         Ok(self.get_prices())
     }
 
@@ -908,6 +946,15 @@ impl CraftService {
             })
             .collect();
 
+        let (side_analysis, flip_opportunities) = extract_flip_arbitrage(
+            &best.graph,
+            &best.sol.policy,
+            &best.sol.values,
+            &pool,
+            &prices,
+            best.total_expected,
+        );
+
         Ok(SolveResponse {
             game: spec.game,
             base_item: pool.base.name.clone(),
@@ -933,6 +980,8 @@ impl CraftService {
             shopping_list,
             cost_by_milestone,
             expected_steps,
+            side_analysis,
+            flip_opportunities,
         })
     }
 
@@ -942,7 +991,7 @@ impl CraftService {
         if spec.risk.max_states.is_none() {
             spec.risk.max_states = Some(25_000);
         }
-        let (_dir, dataset) =
+        let (resolved_dir, dataset) =
             self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
         let prices = self.current_price_table();
         let pool = ModPool::build(&dataset, &spec)?;
@@ -973,10 +1022,71 @@ impl CraftService {
         );
 
         let warnings = engine.price_warnings(&pool);
-        let graph = MdpGraph::build(&pool, &engine, abs_state);
-        let sol = solve_policy_iteration(&graph)?;
-        let advice = advise_exact_next_action(&item, &pool, &engine, &graph, &sol.values);
-        let abs_val = sol.start_cost(&graph);
+        let pv = self.price_version.load(Ordering::Relaxed);
+        let spec_key = serde_json::to_string(&spec).unwrap_or_default();
+        let base_cache_key = format!("{pv}|{resolved_dir}|{spec_key}");
+        let state_cache_key = format!("{base_cache_key}|{abs_state:?}");
+
+        // 1. Check sub-10ms MDP value-vector cache: first the full-craft graph from `restart_state`,
+        //    then a state-specific cached graph (for unreachable/exotic fractured states).
+        let cached_opt: Option<Arc<CachedPolicy>> = {
+            let cache = self.policy_cache.read().unwrap();
+            cache
+                .get(&base_cache_key)
+                .filter(|c| c.graph.state_to_id.contains_key(&abs_state))
+                .cloned()
+                .or_else(|| cache.get(&state_cache_key).cloned())
+        };
+
+        let (cached_pol, cache_hit) = if let Some(hit) = cached_opt {
+            (hit, true)
+        } else {
+            let base_entry = {
+                let g = MdpGraph::build(&pool, &engine, restart_state);
+                let s = solve_policy_iteration(&g)?;
+                Arc::new(CachedPolicy {
+                    graph: g,
+                    values: s.values,
+                })
+            };
+            {
+                let mut cache = self.policy_cache.write().unwrap();
+                if cache.len() >= 24 {
+                    cache.clear();
+                }
+                cache.insert(base_cache_key.clone(), Arc::clone(&base_entry));
+            }
+            if base_entry.graph.state_to_id.contains_key(&abs_state) {
+                (base_entry, false)
+            } else {
+                let g = MdpGraph::build(&pool, &engine, abs_state);
+                let s = solve_policy_iteration(&g)?;
+                let st_entry = Arc::new(CachedPolicy {
+                    graph: g,
+                    values: s.values,
+                });
+                let mut cache = self.policy_cache.write().unwrap();
+                if cache.len() >= 24 {
+                    cache.clear();
+                }
+                cache.insert(state_cache_key, Arc::clone(&st_entry));
+                (st_entry, false)
+            }
+        };
+
+        let advice = advise_exact_next_action(
+            &item,
+            &pool,
+            &engine,
+            &cached_pol.graph,
+            &cached_pol.values,
+        );
+        let abs_val = cached_pol
+            .graph
+            .state_to_id
+            .get(&abs_state)
+            .map(|&id| cached_pol.values[id])
+            .unwrap_or(0.0);
 
         Ok(NextResponse {
             unit: prices.unit.clone(),
@@ -990,6 +1100,7 @@ impl CraftService {
             abstract_policy_value: abs_val,
             abstract_policy_value_formatted: prices.format_multi_currency(abs_val),
             solve_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            cache_hit,
             warnings,
             item,
             advice,
@@ -1327,6 +1438,139 @@ fn extract_playbook(
         });
     }
     rows
+}
+
+/// Compute Completed-Side Completion EV (Prefixes-Done vs. Suffixes-Done) and Undervalued
+/// Partial-Base Flip Opportunities directly from the solved MDP value vector `V*(s)`.
+fn extract_flip_arbitrage(
+    graph: &MdpGraph,
+    policy: &[Option<usize>],
+    values: &[f64],
+    pool: &ModPool,
+    prices: &PriceTable,
+    optimal_from_scratch_ev: f64,
+) -> (Option<SideCompletionAnalysis>, Vec<FlipOpportunityRow>) {
+    let req_p = pool.goal.required_mask & pool.goal.prefix_target_mask;
+    let req_s = pool.goal.required_mask & pool.goal.suffix_target_mask;
+
+    let mut best_finish_suffixes = f64::INFINITY;
+    let mut best_finish_prefixes = f64::INFINITY;
+    let mut best_by_sig: HashMap<(u8, u8, u8, u8), usize> = HashMap::new();
+
+    for (sid, st) in graph.states.iter().enumerate() {
+        if graph.is_goal[sid] || !values[sid].is_finite() {
+            continue;
+        }
+        let v = values[sid];
+        if req_p != 0 && req_s != 0 && !st.has_any_fractured() && !st.has_unrevealed_marks() {
+            if (st.target_mask & req_p) == req_p
+                && (st.target_mask & req_s) == 0
+                && v < best_finish_suffixes
+            {
+                best_finish_suffixes = v;
+            }
+            if (st.target_mask & req_s) == req_s
+                && (st.target_mask & req_p) == 0
+                && v < best_finish_prefixes
+            {
+                best_finish_prefixes = v;
+            }
+        }
+        let hits = pool.goal.target_hits(st);
+        if hits >= 1 && !st.has_unrevealed_marks() && v < optimal_from_scratch_ev {
+            let sig = (
+                st.target_mask,
+                st.fractured.target_mask,
+                st.filled_p(),
+                st.filled_s(),
+            );
+            best_by_sig
+                .entry(sig)
+                .and_modify(|prev_id| {
+                    if v < values[*prev_id] {
+                        *prev_id = sid;
+                    }
+                })
+                .or_insert(sid);
+        }
+    }
+
+    let side_analysis = if best_finish_prefixes.is_finite() && best_finish_suffixes.is_finite() {
+        let (harder_side, recommended_buy_side, ratio, summary) =
+            if best_finish_suffixes > best_finish_prefixes * 1.05 {
+                let r = best_finish_suffixes / best_finish_prefixes.max(1e-6);
+                (
+                    "Suffixes".to_string(),
+                    "Buy Completed Suffixes -> Craft Prefixes".to_string(),
+                    r,
+                    format!(
+                        "Suffixes are {r:.1}x harder to finish ({:.2}d vs {:.2}d) — snipe cheap bases with good Suffixes & trash Prefixes!",
+                        best_finish_suffixes, best_finish_prefixes
+                    ),
+                )
+            } else if best_finish_prefixes > best_finish_suffixes * 1.05 {
+                let r = best_finish_prefixes / best_finish_suffixes.max(1e-6);
+                (
+                    "Prefixes".to_string(),
+                    "Buy Completed Prefixes -> Craft Suffixes".to_string(),
+                    r,
+                    format!(
+                        "Prefixes are {r:.1}x harder to finish ({:.2}d vs {:.2}d) — snipe cheap bases with good Prefixes & trash Suffixes!",
+                        best_finish_prefixes, best_finish_suffixes
+                    ),
+                )
+            } else {
+                (
+                    "Balanced".to_string(),
+                    "Either side (roughly equal completion cost)".to_string(),
+                    1.0,
+                    format!(
+                        "Prefixes ({:.2}d) and Suffixes ({:.2}d) have similar completion EV.",
+                        best_finish_prefixes, best_finish_suffixes
+                    ),
+                )
+            };
+        Some(SideCompletionAnalysis {
+            finish_prefixes_ev: best_finish_prefixes,
+            finish_suffixes_ev: best_finish_suffixes,
+            harder_side,
+            difficulty_ratio: ratio,
+            recommended_buy_side,
+            summary,
+        })
+    } else {
+        None
+    };
+
+    let mut flip_ids: Vec<usize> = best_by_sig.into_values().collect();
+    flip_ids.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
+
+    let flip_opportunities: Vec<FlipOpportunityRow> = flip_ids
+        .into_iter()
+        .take(12)
+        .map(|sid| {
+            let st = &graph.states[sid];
+            let v = values[sid];
+            let act_name = policy[sid]
+                .map(|ai| graph.actions[sid][ai].name.clone())
+                .unwrap_or_else(|| "—".to_string());
+            FlipOpportunityRow {
+                state_label: st.describe_with_cap(
+                    &pool.goal.targets,
+                    pool.max_prefixes,
+                    pool.max_suffixes,
+                ),
+                hits: pool.goal.target_hits(st),
+                has_fractured_target: st.fractured.target_mask != 0,
+                remaining_craft_ev: v,
+                remaining_craft_ev_formatted: prices.format_multi_currency(v),
+                max_buy_price_at_breakeven: (optimal_from_scratch_ev - v).max(0.0),
+                best_first_action: act_name,
+            }
+        })
+        .collect();
+
+    (side_analysis, flip_opportunities)
 }
 
 fn prettify_preset_id(id: &str) -> String {

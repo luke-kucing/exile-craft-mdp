@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use smallvec::SmallVec;
 
@@ -1448,6 +1448,65 @@ impl ActionEngine {
                             kind: TransitionKind::Standard(trans2h),
                             is_reset: false,
                         });
+                    }
+                }
+            }
+
+            // PoE2 Omen of Catalysing Exaltation (Rings / Amulets / Jewels):
+            // Consumes Catalyst quality (20% standard, 40% Breach Ring) to boost matching-tag weights!
+            if self.game == GameMode::Poe2
+                && self.spec.has_method(CraftingMethod::CatalysingExaltation)
+                && is_catalysable(&pool.base.tags)
+                && (open_p_cap > 0 || open_s_cap > 0)
+            {
+                let cat_omen_cost = self.prices.get_or("omen_catalysing_exaltation", 0.0);
+                if cat_omen_cost > 0.0 {
+                    let is_breach_ring = pool.base.name.to_ascii_lowercase().contains("breach ring");
+                    let qual_pct: f64 = if is_breach_ring { 40.0 } else { 20.0 };
+                    let weight_mult = 1.0 + 0.15 * qual_pct; // 4.0x at 20%, 7.0x at 40% Breach Ring
+                    let target_tags: HashSet<String> = pool
+                        .regular_families
+                        .iter()
+                        .filter(|f| f.target_index.is_some())
+                        .flat_map(|f| f.mods.iter().flat_map(|m| m.tags.iter().cloned()))
+                        .collect();
+
+                    for &(cat_name, price_key, cat_tags) in POE2_CATALYSTS {
+                        if !cat_tags
+                            .iter()
+                            .any(|ct| target_tags.iter().any(|tt| tt.eq_ignore_ascii_case(ct)))
+                        {
+                            continue;
+                        }
+                        let unit_cat = self.prices.get_or(price_key, 0.0);
+                        if unit_cat <= 0.0 {
+                            continue;
+                        }
+                        let total_cat_cost = base_cost + cat_omen_cost + qual_pct * unit_cat;
+                        let dist = pool.roll_distribution_catalysed(
+                            &state,
+                            None,
+                            floor,
+                            cat_tags,
+                            weight_mult,
+                            self.track_whittling,
+                            self.track_homogenising,
+                        );
+                        if !dist.is_empty() {
+                            let raw: Vec<(CraftState, f64)> = dist
+                                .into_iter()
+                                .map(|(o, p)| (self.apply_roll_outcome(pool, state, o), p))
+                                .collect();
+                            actions.push(CraftAction {
+                                name: format!(
+                                    "{label} + Catalysing ({cat_name} {}%)",
+                                    qual_pct as u32
+                                ),
+                                cost: total_cat_cost,
+                                kind: TransitionKind::Standard(normalize_transitions(raw)),
+                                is_reset: false,
+                            });
+                        }
                     }
                 }
             }
@@ -3609,6 +3668,27 @@ pub fn sanguar_for_base(tags: &[String]) -> (&'static str, &'static str) {
     } else {
         ("Sanguar Thread", "sanguar_thread")
     }
+}
+
+pub const POE2_CATALYSTS: &[(&str, &str, &[&str])] = &[
+    ("Flesh", "catalyst_flesh", &["life"]),
+    ("Carapace", "catalyst_carapace", &["defences", "energy_shield", "armour", "evasion", "jewellery_defense"]),
+    ("Sibilant", "catalyst_sibilant", &["caster", "jewellery_caster"]),
+    ("Reaver", "catalyst_reaver", &["attack", "jewellery_attack"]),
+    ("Skittering", "catalyst_skittering", &["speed"]),
+    ("Adaptive", "catalyst_adaptive", &["attribute", "jewellery_attribute"]),
+    ("Neural", "catalyst_neural", &["mana"]),
+    ("Necrotic", "catalyst_necrotic", &["minion"]),
+    ("Xoph", "catalyst_xoph", &["fire"]),
+    ("Tul", "catalyst_tul", &["cold"]),
+    ("Esh", "catalyst_esh", &["lightning"]),
+    ("Chayula", "catalyst_chayula", &["chaos", "chaos_damage"]),
+    ("Uul-Netol", "catalyst_uul_netol", &["physical"]),
+];
+
+pub fn is_catalysable(tags: &[String]) -> bool {
+    tags.iter()
+        .any(|t| matches!(t.as_str(), "ring" | "amulet" | "jewel"))
 }
 
 pub fn is_weapon_or_jewellery(tags: &[String]) -> bool {

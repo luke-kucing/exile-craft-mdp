@@ -207,6 +207,9 @@ pub enum CraftingMethod {
     SinistralDextralOmens,
     /// PoE2 `Omen of Greater Exaltation`: next Normal/Greater/Perfect Exalted Orb adds 2 modifiers.
     GreaterExaltationOmen,
+    /// PoE2 `Omen of Catalysing Exaltation`: consumes Catalyst quality on Rings/Amulets/Jewels to
+    /// multiply the spawn weight of modifiers matching the Catalyst's tags during an Exalt slam.
+    CatalysingExaltation,
     /// PoE2 `Omen of Sinistral/Dextral Coronation` (prefix/suffix-only Regal) & `Sinistral/Dextral Alchemy`.
     CoronationAlchemyOmens,
     /// PoE2 Lich Desecration Omens (`Omen of the Liege` Amanamu, `Omen of the Blackblooded` Kurgal,

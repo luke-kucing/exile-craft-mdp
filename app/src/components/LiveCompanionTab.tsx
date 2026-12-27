@@ -549,9 +549,11 @@ export function LiveCompanionTab({
               <div className="kpi">
                 <div className="kpi-label">Solver Latency</div>
                 <div className="kpi-value num" style={{ color: "var(--good)" }}>
-                  {result.solve_ms.toFixed(0)} ms
+                  {result.solve_ms < 10 ? result.solve_ms.toFixed(1) : result.solve_ms.toFixed(0)} ms
                 </div>
-                <div className="kpi-sub">Exact concrete 1-step lookahead</div>
+                <div className="kpi-sub">
+                  {result.cache_hit ? "⚡ Cached MDP (<10ms lookahead)" : "Exact concrete 1-step lookahead"}
+                </div>
               </div>
             </div>
 

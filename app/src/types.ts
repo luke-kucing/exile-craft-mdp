@@ -188,6 +188,25 @@ export interface MilestoneSpendRow {
   share_pct: number;
 }
 
+export interface SideCompletionAnalysis {
+  finish_prefixes_ev: number;
+  finish_suffixes_ev: number;
+  harder_side: string;
+  difficulty_ratio: number;
+  recommended_buy_side: string;
+  summary: string;
+}
+
+export interface FlipOpportunityRow {
+  state_label: string;
+  hits: number;
+  has_fractured_target: boolean;
+  remaining_craft_ev: number;
+  remaining_craft_ev_formatted: string;
+  max_buy_price_at_breakeven: number;
+  best_first_action: string;
+}
+
 export interface SolveResponse {
   game: GameMode;
   base_item: string;
@@ -213,6 +232,8 @@ export interface SolveResponse {
   shopping_list: ActionUsage[];
   cost_by_milestone: MilestoneSpendRow[];
   expected_steps?: number;
+  side_analysis?: SideCompletionAnalysis | null;
+  flip_opportunities: FlipOpportunityRow[];
 }
 
 export interface ConcreteMod {
@@ -253,6 +274,7 @@ export interface NextResponse {
   abstract_policy_value: number;
   abstract_policy_value_formatted: string;
   solve_ms: number;
+  cache_hit?: boolean;
   warnings: string[];
   advice: NextActionAdvice[];
 }

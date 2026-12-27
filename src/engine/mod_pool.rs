@@ -578,6 +578,113 @@ impl ModPool {
         out
     }
 
+    /// Weighted roll distribution for PoE2 `Omen of Catalysing Exaltation`:
+    /// multiplies the spawn weight of every eligible modifier whose tags intersect `catalyst_tags`
+    /// by `weight_mult` (e.g., 4.0x at 20% quality, 7.0x at 40% quality on Breach Rings).
+    pub fn roll_distribution_catalysed(
+        &self,
+        state: &CraftState,
+        allowed_side: Option<AffixSide>,
+        orb_floor: u32,
+        catalyst_tags: &[&str],
+        weight_mult: f64,
+        track_whittling: bool,
+        track_homogenising: bool,
+    ) -> Vec<(RollOutcome, f64)> {
+        let open_p = state.open_p_for_rare_cap(self.max_prefixes);
+        let open_s = state.open_s_for_rare_cap(self.max_suffixes);
+        let can_p = open_p > 0 && allowed_side != Some(AffixSide::Suffix);
+        let can_s = open_s > 0 && allowed_side != Some(AffixSide::Prefix);
+        if !can_p && !can_s {
+            return Vec::new();
+        }
+
+        let jp = state.junk_p_total(self.goal.prefix_target_mask) as usize;
+        let js = state.junk_s_total(self.goal.suffix_target_mask) as usize;
+        let junk_scale_p = if self.junk_family_count_p > 0 {
+            ((self.junk_family_count_p.saturating_sub(jp)) as f64)
+                / (self.junk_family_count_p as f64)
+        } else {
+            0.0
+        };
+        let junk_scale_s = if self.junk_family_count_s > 0 {
+            ((self.junk_family_count_s.saturating_sub(js)) as f64)
+                / (self.junk_family_count_s as f64)
+        } else {
+            0.0
+        };
+
+        let mut bucket_weights: HashMap<RollOutcome, f64> = HashMap::new();
+        let mut total_weight = 0.0;
+        let occupied_targets = state.target_mask | state.blocked_target_mask;
+
+        for fam in &self.regular_families {
+            if fam.side == AffixSide::Prefix && !can_p {
+                continue;
+            }
+            if fam.side == AffixSide::Suffix && !can_s {
+                continue;
+            }
+            if (occupied_targets & fam.conflict_target_mask) != 0 {
+                continue;
+            }
+            let eligible = self.eligible_family_mods(fam, orb_floor);
+            let junk_scale = if fam.target_index.is_some() {
+                1.0
+            } else if fam.side == AffixSide::Prefix {
+                junk_scale_p
+            } else {
+                junk_scale_s
+            };
+            for m in eligible {
+                let matches_cat = m
+                    .tags
+                    .iter()
+                    .any(|t| catalyst_tags.iter().any(|ct| ct.eq_ignore_ascii_case(t)));
+                let mult = if matches_cat { weight_mult } else { 1.0 };
+                let w = (m.weight as f64) * junk_scale * mult;
+                if w <= 0.0 {
+                    continue;
+                }
+                let is_low = track_whittling && m.required_level < self.goal.whittle_threshold_ilvl;
+                let tmask = if track_homogenising {
+                    self.tag_bitmask(&m.tags)
+                } else {
+                    0
+                };
+                let outcome = if let Some(t_idx) = fam.target_index {
+                    if mod_matches_clause(m, &self.goal.targets[t_idx].clause) {
+                        RollOutcome::Target(t_idx as u8)
+                    } else {
+                        RollOutcome::BlockedTarget {
+                            idx: t_idx as u8,
+                            is_low_ilvl: is_low,
+                            tag_mask: tmask,
+                        }
+                    }
+                } else {
+                    RollOutcome::Junk {
+                        side: fam.side,
+                        is_low_ilvl: is_low,
+                        tag_mask: tmask,
+                    }
+                };
+                *bucket_weights.entry(outcome).or_insert(0.0) += w;
+                total_weight += w;
+            }
+        }
+
+        if total_weight <= 0.0 {
+            return Vec::new();
+        }
+        let mut out: Vec<(RollOutcome, f64)> = bucket_weights
+            .into_iter()
+            .map(|(k, w)| (k, w / total_weight))
+            .collect();
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out
+    }
+
     /// Compute exact 3-of-N without-replacement reveal draws (PoE2 Desecration / PoE1 Veiled Orb).
     ///
     /// Authentic PoE2 Well of Souls rule: the reveal pool combines **all regular item mod families

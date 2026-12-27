@@ -38,6 +38,7 @@ const POE2_METHODS: { id: string; label: string; group: string }[] = [
   { id: "annul", label: "Annul", group: "Rare" },
   { id: "sinistral_dextral_omens", label: "Sinistral / Dextral", group: "Omens" },
   { id: "greater_exaltation_omen", label: "Greater Exaltation (+2)", group: "Omens" },
+  { id: "catalysing_exaltation", label: "Catalysing Exalt (Jewellery)", group: "Omens" },
   { id: "coronation_alchemy_omens", label: "Coronation / Alchemy Omens", group: "Omens" },
   { id: "chaos_whittling", label: "Omen of Whittling", group: "Omens" },
   { id: "fracturing_orb", label: "Fracturing Orb", group: "Special" },
@@ -97,6 +98,7 @@ export function VisualPlannerTab({
   const [modSearch, setModSearch] = useState("");
   const [modFilter, setModFilter] = useState<"all" | "prefix" | "suffix" | "desecrated" | "bloodforged">("all");
   const [budget, setBudget] = useState<string>("20");
+  const [targetSellPrice, setTargetSellPrice] = useState<string>("");
   const [maxStates, setMaxStates] = useState<string>("8000");
 
   const [solution, setSolution] = useState<SolveResponse | null>(null);
@@ -308,6 +310,9 @@ export function VisualPlannerTab({
         max_states_override: Number.isFinite(capNum) && capNum >= 1000 ? capNum : undefined,
       });
       setSolution(resp);
+      setTargetSellPrice((prev) =>
+        prev && Number(prev) > 0 ? prev : (resp.optimal_total_ev * 1.25).toFixed(1)
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -757,6 +762,104 @@ export function VisualPlannerTab({
                 </tbody>
               </table>
             </div>
+
+            {/* Completed-Side Flip & Undervalued Buy-In Arbitrage (#3) */}
+            {(solution.side_analysis || solution.flip_opportunities.length > 0) && (
+              <div className="card card-gold">
+                <div className="card-header">
+                  <h3 className="card-title">Completed-Side Flip & Undervalued Buy-In Arbitrage</h3>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Target Sell (d):</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      style={{ width: 76, padding: "3px 7px", fontSize: 12 }}
+                      value={targetSellPrice}
+                      onChange={(e) => setTargetSellPrice(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {solution.side_analysis && (
+                  <div
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: 7,
+                      background: "rgba(212, 168, 83, 0.09)",
+                      border: "1px solid var(--border-gold)",
+                      marginBottom: 10,
+                      fontSize: 12,
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, color: "var(--gold-bright)" }}>
+                      {solution.side_analysis.recommended_buy_side}
+                    </div>
+                    <div style={{ color: "var(--text)", marginTop: 2 }}>
+                      {solution.side_analysis.summary}
+                    </div>
+                    <div style={{ color: "var(--muted)", marginTop: 3, fontSize: 11.5 }} className="num">
+                      Finish Prefixes EV: <strong>{formatShort(solution.side_analysis.finish_prefixes_ev, prices)}</strong> ·
+                      Finish Suffixes EV: <strong>{formatShort(solution.side_analysis.finish_suffixes_ev, prices)}</strong>
+                    </div>
+                  </div>
+                )}
+
+                {solution.flip_opportunities.length > 0 && (
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Partial Trade2 Base State</th>
+                        <th>Rem. Craft EV</th>
+                        <th>Beats Scratch Below</th>
+                        <th>Max Buy @ Sell Price</th>
+                        <th>Best Next Click</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {solution.flip_opportunities.slice(0, 8).map((f, idx) => {
+                        const sellNum = parseFloat(targetSellPrice);
+                        const maxPayAtSell = Number.isFinite(sellNum)
+                          ? sellNum - f.remaining_craft_ev
+                          : NaN;
+                        return (
+                          <tr key={`${f.state_label}-${idx}`}>
+                            <td className="num" style={{ fontSize: 11.5 }}>
+                              {f.has_fractured_target && (
+                                <span className="badge badge-fractured" style={{ marginRight: 5 }}>
+                                  Frac
+                                </span>
+                              )}
+                              {f.state_label}
+                            </td>
+                            <td className="num">{formatShort(f.remaining_craft_ev, prices)}</td>
+                            <td className="num" style={{ color: "var(--gold-bright)" }}>
+                              &lt; {formatShort(f.max_buy_price_at_breakeven, prices)}
+                            </td>
+                            <td
+                              className="num"
+                              style={{
+                                fontWeight: 600,
+                                color:
+                                  Number.isFinite(maxPayAtSell) && maxPayAtSell > 0
+                                    ? "var(--good)"
+                                    : "var(--bad)",
+                              }}
+                            >
+                              {Number.isFinite(maxPayAtSell)
+                                ? maxPayAtSell > 0
+                                  ? `≤ ${formatShort(maxPayAtSell, prices)}`
+                                  : "Unprofitable"
+                                : "—"}
+                            </td>
+                            <td style={{ fontSize: 12 }}>{f.best_first_action}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
 
             {/* Risk Distribution + Shopping List */}
             <div className="card">

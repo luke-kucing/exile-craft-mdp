@@ -578,6 +578,20 @@ pub fn normalize_prices_to_divines(raw: &HashMap<String, f64>, game: GameMode) -
         ("Essence of the Breach", "essence_of_the_breach"),
         ("Raw Bloodstone", "raw_bloodstone"),
         ("Altered Collarbone", "altered_collarbone"),
+        // PoE2 Catalysts (Rings / Amulets)
+        ("Flesh Catalyst", "catalyst_flesh"),
+        ("Carapace Catalyst", "catalyst_carapace"),
+        ("Sibilant Catalyst", "catalyst_sibilant"),
+        ("Reaver Catalyst", "catalyst_reaver"),
+        ("Skittering Catalyst", "catalyst_skittering"),
+        ("Adaptive Catalyst", "catalyst_adaptive"),
+        ("Neural Catalyst", "catalyst_neural"),
+        ("Necrotic Catalyst", "catalyst_necrotic"),
+        ("Xoph's Catalyst", "catalyst_xoph"),
+        ("Tul's Catalyst", "catalyst_tul"),
+        ("Esh's Catalyst", "catalyst_esh"),
+        ("Chayula's Catalyst", "catalyst_chayula"),
+        ("Uul-Netol's Catalyst", "catalyst_uul_netol"),
         // PoE2 1.0.0 Bloodvials
         ("Bloodvial of Komaki", "bloodvial_weapon"),
         ("Bloodvial of Eldra", "bloodvial_armour"),
@@ -624,9 +638,9 @@ pub fn normalize_prices_to_divines(raw: &HashMap<String, f64>, game: GameMode) -
         {
             prices.insert((*key).to_string(), div_val);
         }
-        // Keep Essences and Alloys verbatim (since `essences.json` looks them up by display name).
+        // Keep Essences, Alloys, and Catalysts verbatim.
         let lower = display_name.to_ascii_lowercase();
-        if lower.contains("essence") || lower.contains("alloy") {
+        if lower.contains("essence") || lower.contains("alloy") || lower.contains("catalyst") {
             prices.insert(display_name.clone(), div_val);
         }
     }

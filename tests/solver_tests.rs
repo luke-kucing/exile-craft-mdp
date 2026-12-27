@@ -2665,3 +2665,152 @@ fn test_real_poe2_weights_and_new_1_0_omens_abyss_breach() {
         );
     }
 }
+
+/// 34. Regression guard: Omen of Catalysing Exaltation boosts matching-tag Exalt odds on Jewellery,
+///     SolveResponse computes Completed-Side Flip/Arbitrage analysis, and CraftService caches MDP
+///     value vectors for sub-10ms repeated Ctrl+C overlay calls (with price-change invalidation).
+#[test]
+fn test_catalysing_exaltation_flip_arbitrage_and_mdp_cache() {
+    use exile_craft_mdp::engine::actions::TransitionKind;
+    use exile_craft_mdp::service::{CraftService, NextRequest, SolveRequest};
+
+    // Part A: Catalysing Exaltation (Neural 40% on Breach Ring) strictly increases Mana hit chance vs bare Exalt!
+    let ds = sample_dataset(true);
+    let mut prices = sample_prices();
+    prices.prices.insert("omen_catalysing_exaltation".into(), 0.12);
+    prices.prices.insert("catalyst_neural".into(), 0.004);
+    prices.prices.insert("catalyst_skittering".into(), 0.006);
+
+    let spec = CraftSpec {
+        game: GameMode::Poe2,
+        base_item: "Breach Ring".into(),
+        ilvl: 82,
+        buy_in_bases: vec![],
+        recombinator_donors: vec![],
+        goal: GoalSpec {
+            all_of: vec![
+                TargetClause {
+                    group: "IncreasedMana".into(),
+                    side: Some(AffixSide::Prefix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+                TargetClause {
+                    group: "CastSpeed".into(),
+                    side: Some(AffixSide::Suffix),
+                    tier_max: 1,
+                    min_required_level: None,
+                },
+            ],
+            at_least_groups: vec![],
+            min_open_prefixes: 0,
+            min_open_suffixes: 0,
+        },
+        enabled_methods: vec![
+            CraftingMethod::NormalExalt,
+            CraftingMethod::CatalysingExaltation,
+        ],
+        essences: vec![],
+        salvage_rules: vec![],
+        risk: RiskSpec::default(),
+        allow_legacy_methods: false,
+    };
+    let pool = ModPool::build(&ds, &spec).unwrap();
+    let engine = ActionEngine::new(&ds, &pool, &spec, prices, CraftState::empty_rare(), 0.05);
+    let acts = engine.actions_from(&pool, CraftState::empty_rare());
+
+    let bare_ex = acts.iter().find(|a| a.name == "Exalted Orb").expect("bare Exalt");
+    let cat_ex = acts
+        .iter()
+        .find(|a| a.name.contains("Catalysing (Neural 40%)"))
+        .expect("Breach Ring must offer Catalysing (Neural 40%)");
+
+    let hit_prob = |act: &exile_craft_mdp::engine::actions::CraftAction| -> f64 {
+        match &act.kind {
+            TransitionKind::Standard(edges) => edges
+                .iter()
+                .filter(|(ns, _)| (ns.target_mask & 1) != 0)
+                .map(|(_, p)| *p)
+                .sum(),
+            _ => 0.0,
+        }
+    };
+    let p_bare = hit_prob(bare_ex);
+    let p_cat = hit_prob(cat_ex);
+    assert!(
+        p_cat > p_bare * 2.0,
+        "40% Neural Catalysing Exaltation ({p_cat:.4}) must dramatically boost Mana hit prob over bare Exalt ({p_bare:.4})"
+    );
+
+    // Part B: CraftService Flip/Arbitrage Scanner + Sub-10ms Ctrl+C MDP Cache + Invalidation
+    let svc = CraftService::new(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let presets = svc.list_presets().unwrap();
+    let ritual = presets
+        .iter()
+        .find(|p| p.id == "poe2_ritual_tablet_rerolls")
+        .expect("ritual tablet preset");
+
+    let solve_resp = svc
+        .solve(&SolveRequest {
+            spec: ritual.spec.clone(),
+            repoe_dir: Some(ritual.repoe_dir.clone()),
+            budget: Some(6.0),
+            max_policy_rows: 16,
+            include_analytics: true,
+            max_states_override: Some(8_000),
+        })
+        .unwrap();
+    let sa = solve_resp
+        .side_analysis
+        .as_ref()
+        .expect("multi-side craft must return side_analysis");
+    assert!(sa.finish_prefixes_ev > 0.0 && sa.finish_suffixes_ev > 0.0);
+    assert!(
+        !solve_resp.flip_opportunities.is_empty(),
+        "must return undervalued partial-base flip opportunities"
+    );
+
+    let clip1 = "Item Class: TowerAugmentation\nRarity: Rare\nCrimson Decree\nRitual Tablet\n--------\nUses Remaining: 10\nItem Level: 82\n--------\n10% increased Rarity of Items found in your Maps\nReroll Favours at Ritual Altars 2 additional times";
+    let clip2 = "Item Class: TowerAugmentation\nRarity: Normal\nRitual Tablet\n--------\nItem Level: 82";
+
+    let first = svc
+        .advise_next(&NextRequest {
+            spec: ritual.spec.clone(),
+            repoe_dir: Some(ritual.repoe_dir.clone()),
+            item_text: clip1.to_string(),
+        })
+        .unwrap();
+    assert!(!first.cache_hit, "first call must populate cache");
+
+    let second = svc
+        .advise_next(&NextRequest {
+            spec: ritual.spec.clone(),
+            repoe_dir: Some(ritual.repoe_dir.clone()),
+            item_text: clip2.to_string(),
+        })
+        .unwrap();
+    assert!(
+        second.cache_hit,
+        "second call on a different state of the same craft MUST hit the cached MDP graph!"
+    );
+    assert!(
+        second.solve_ms < 25.0,
+        "cached Ctrl+C call should be ultra-fast, took {:.2}ms",
+        second.solve_ms
+    );
+
+    // Updating a price MUST invalidate the cache!
+    let cur_c = svc.get_prices().prices.get("chaos_orb").copied().unwrap_or(0.04);
+    svc.update_price("chaos_orb", cur_c * 1.01).unwrap();
+    let after_price_update = svc
+        .advise_next(&NextRequest {
+            spec: ritual.spec.clone(),
+            repoe_dir: Some(ritual.repoe_dir.clone()),
+            item_text: clip1.to_string(),
+        })
+        .unwrap();
+    assert!(
+        !after_price_update.cache_hit,
+        "updating prices must invalidate the MDP cache"
+    );
+}
