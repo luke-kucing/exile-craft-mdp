@@ -67,6 +67,14 @@ pub struct BaseItemCatalogEntry {
     pub tags: Vec<String>,
     pub repoe_dir: String,
     pub essences: Vec<String>,
+    #[serde(default)]
+    pub req_level: u32,
+    #[serde(default)]
+    pub base_stats_summary: String,
+    #[serde(default)]
+    pub implicits: Vec<String>,
+    #[serde(default)]
+    pub base_power_score: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -897,12 +905,21 @@ impl CraftService {
                 ) {
                     continue;
                 }
+                if base.release_state.as_deref() == Some("unreleased") {
+                    continue;
+                }
+                let (req_level, base_stats_summary, implicits, base_power_score) =
+                    describe_base_stats_and_implicits(base, &ds);
                 let entry = BaseItemCatalogEntry {
                     name: base.name.clone(),
                     item_class: base.item_class.clone(),
                     tags: base.tags.clone(),
                     repoe_dir: rel.clone(),
                     essences: essences.clone(),
+                    req_level,
+                    base_stats_summary,
+                    implicits,
+                    base_power_score,
                 };
                 if by_name
                     .get(&base.name)
@@ -2900,6 +2917,166 @@ fn describe_item_diff(before: &ConcreteItem, after: &ConcreteItem, action_name: 
     } else {
         parts.join(" · ")
     }
+}
+
+fn describe_base_stats_and_implicits(
+    base: &crate::data::repoe::BaseItem,
+    ds: &RepoeDataset,
+) -> (u32, String, Vec<String>, f64) {
+    let req_level = base
+        .requirements
+        .as_ref()
+        .and_then(|r| r.get("level"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+
+    let mut summary_parts = Vec::new();
+    let mut score = req_level as f64;
+
+    if let Some(props) = base.properties.as_ref().and_then(|p| p.as_object()) {
+        let pmin = props
+            .get("physical_damage_min")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let pmax = props
+            .get("physical_damage_max")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let attack_time = props
+            .get("attack_time")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        if pmax > 0.0 && attack_time > 0.0 {
+            let aps = 1000.0 / attack_time;
+            let pdps = ((pmin + pmax) / 2.0) * aps;
+            summary_parts.push(format!(
+                "{:.0}–{:.0} @ {:.2} APS ({:.1} base pDPS)",
+                pmin, pmax, aps, pdps
+            ));
+            score = pdps * 10.0 + req_level as f64;
+        }
+        let crit = props
+            .get("critical_strike_chance")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        if crit > 0.0 && (crit - 500.0).abs() > 1.0 {
+            summary_parts.push(format!("{:.2}% Crit", crit / 100.0));
+        }
+        let es = props
+            .get("energy_shield")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let ar = props.get("armour").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let ev = props.get("evasion").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if es > 0.0 || ar > 0.0 || ev > 0.0 {
+            let mut defs = Vec::new();
+            if ar > 0.0 {
+                defs.push(format!("AR {:.0}", ar));
+            }
+            if ev > 0.0 {
+                defs.push(format!("EV {:.0}", ev));
+            }
+            if es > 0.0 {
+                defs.push(format!("ES {:.0}", es));
+            }
+            summary_parts.push(defs.join(" · "));
+            score = es * 2.0 + ar + ev + req_level as f64;
+        }
+    }
+
+    let mut implicits = Vec::new();
+    for imp_id in &base.implicits {
+        if let Some(m) = ds.raw_mods.get(imp_id) {
+            if !m.stats.is_empty() {
+                let txt = format_implicit_stats(imp_id, &m.stats);
+                if !txt.is_empty() {
+                    implicits.push(txt);
+                }
+                continue;
+            }
+        }
+        let fallback = format_implicit_id_fallback(imp_id);
+        if !fallback.is_empty() {
+            implicits.push(fallback);
+        }
+    }
+
+    (req_level, summary_parts.join(" · "), implicits, score)
+}
+
+fn format_implicit_stats(imp_id: &str, stats: &[ModStat]) -> String {
+    let mut parts = Vec::new();
+    for st in stats {
+        let range = if st.min == st.max {
+            format!("{}", st.min)
+        } else {
+            format!("{}-{}", st.min, st.max)
+        };
+        let nice = match st.id.as_str() {
+            "number_of_additional_arrows" | "bow_attacks_fire_additional_arrows" => {
+                format!("Bow Attacks fire +{range} Additional Arrow")
+            }
+            "chance_to_fire_1_additional_projectile_%_with_rollover_with_bow_attacks" => {
+                format!("{range}% chance to fire an additional Projectile")
+            }
+            "local_additional_attack_chain_chance_%" => {
+                format!("{range}% chance to Chain an additional time")
+            }
+            "bow_rain_skills_number_of_arrows_+%" => {
+                format!("Bow Rain Skills fire {range}% more Arrows")
+            }
+            "local_weapon_implicit_hidden_added_minimum_chaos_damage" => {
+                format!("Adds {range} Min Chaos Damage")
+            }
+            "local_weapon_implicit_hidden_added_maximum_chaos_damage" => {
+                format!("to {range} Max Chaos Damage")
+            }
+            "local_maximum_quality_+" => format!("+{range}% to Maximum Quality"),
+            "projectile_attack_range_+%" => format!("{range}% Projectile Attack Range"),
+            "number_of_marks_allowed_per_type" => format!("+{range} to Mark Limit"),
+            "base_spirit_from_equipment" => format!("+{range} to Spirit"),
+            "base_chaos_damage_resistance_%" => format!("+{range}% to Chaos Resistance"),
+            "base_fire_damage_resistance_%" => format!("+{range}% to Fire Resistance"),
+            "base_cold_damage_resistance_%" => format!("+{range}% to Cold Resistance"),
+            "base_lightning_damage_resistance_%" => format!("+{range}% to Lightning Resistance"),
+            "base_all_elemental_damage_resistance_%" => {
+                format!("+{range}% to all Elemental Resistances")
+            }
+            "base_maximum_life" => format!("+{range} to Maximum Life"),
+            "base_maximum_mana" => format!("+{range} to Maximum Mana"),
+            "base_maximum_energy_shield" => format!("+{range} to Maximum Energy Shield"),
+            "base_item_found_rarity_+%" => format!("{range}% increased Item Rarity"),
+            "local_chance_to_chain_%" | "number_of_chains" => {
+                format!("Chain +{range}")
+            }
+            other => {
+                let clean = other
+                    .replace("_+%", "%")
+                    .replace("_%", "%")
+                    .replace('_', " ");
+                if st.min != 0 || st.max != 0 {
+                    format!("{range} {clean}")
+                } else {
+                    clean
+                }
+            }
+        };
+        parts.push(nice);
+    }
+    if parts.is_empty() {
+        format_implicit_id_fallback(imp_id)
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn format_implicit_id_fallback(imp_id: &str) -> String {
+    imp_id
+        .replace("BowImplicit", "")
+        .replace("Implicit", "")
+        .replace('_', " ")
+        .trim()
+        .to_string()
 }
 
 fn percent_encode_path(s: &str) -> String {

@@ -26,6 +26,12 @@ pub struct RawBaseItem {
     pub tags: Vec<String>,
     #[serde(default)]
     pub release_state: Option<String>,
+    #[serde(default)]
+    pub implicits: Vec<String>,
+    #[serde(default)]
+    pub properties: Option<serde_json::Value>,
+    #[serde(default)]
+    pub requirements: Option<serde_json::Value>,
 }
 
 /// Raw RePoE `spawn_weights` entry (order matters: first matching tag wins).
@@ -265,6 +271,10 @@ pub struct BaseItem {
     pub item_class: String,
     pub tags: Vec<String>,
     pub tag_set: HashSet<String>,
+    pub release_state: Option<String>,
+    pub implicits: Vec<String>,
+    pub properties: Option<serde_json::Value>,
+    pub requirements: Option<serde_json::Value>,
 }
 
 /// Normalized modifier with computed tier ranking within its group on a given base.
@@ -322,6 +332,10 @@ impl RepoeDataset {
                     item_class: raw.item_class,
                     tags: raw.tags,
                     tag_set,
+                    release_state: raw.release_state,
+                    implicits: raw.implicits,
+                    properties: raw.properties,
+                    requirements: raw.requirements,
                 },
             );
         }

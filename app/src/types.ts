@@ -103,6 +103,10 @@ export interface BaseItemCatalogEntry {
   tags: string[];
   repoe_dir: string;
   essences: string[];
+  req_level?: number;
+  base_stats_summary?: string;
+  implicits?: string[];
+  base_power_score?: number;
 }
 
 export interface ModStat {

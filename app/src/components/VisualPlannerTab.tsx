@@ -195,6 +195,35 @@ export function VisualPlannerTab({
     });
   }, [bases, baseCategory, baseSearch]);
 
+  const currentBaseEntry = useMemo(() => {
+    if (!spec) return undefined;
+    const core = spec.base_item.split("(")[0].trim();
+    return (
+      bases.find((b) => b.name === spec.base_item) ||
+      bases.find((b) => b.name === core)
+    );
+  }, [spec?.base_item, bases]);
+
+  const sameClassBases = useMemo(() => {
+    if (!currentBaseEntry) return [];
+    const list = bases
+      .filter(
+        (b) =>
+          b.item_class === currentBaseEntry.item_class &&
+          !b.name.startsWith("Runeforged ")
+      )
+      .sort((a, b) => {
+        const lvlDiff = (b.req_level ?? 0) - (a.req_level ?? 0);
+        if (Math.abs(lvlDiff) >= 6) return lvlDiff;
+        return (b.base_power_score ?? 0) - (a.base_power_score ?? 0);
+      })
+      .slice(0, 8);
+    if (!list.some((b) => b.name === currentBaseEntry.name)) {
+      return [currentBaseEntry, ...list.slice(0, 7)];
+    }
+    return list;
+  }, [bases, currentBaseEntry]);
+
   const isTabletBase = useMemo(() => {
     if (!spec) return false;
     const found = bases.find((b) => b.name === spec.base_item);
@@ -276,28 +305,45 @@ export function VisualPlannerTab({
 
   const handleBaseChange = (baseName: string) => {
     const found = bases.find((b) => b.name === baseName);
+    const prevBase = currentBaseEntry;
+    const sameClass =
+      !!found && !!prevBase && found.item_class === prevBase.item_class;
     const nextIsTablet =
       baseName.toLowerCase().includes("tablet") ||
       found?.item_class === "TowerAugmentation" ||
       !!found?.tags.includes("tower_augment");
     setSelectedPresetId("");
     setRepoeDir(found?.repoe_dir);
-    setSpec({
-      ...spec,
-      base_item: baseName,
-      enabled_methods: nextIsTablet ? Array.from(TABLET_LEGAL_METHODS) : spec.enabled_methods,
-      essences: nextIsTablet ? [] : spec.essences,
-      goal: { ...spec.goal, all_of: [] },
-      buy_in_bases: [
-        {
-          name: `Clean Normal ${baseName}`,
-          cost: nextIsTablet ? 0.05 : 0.1,
-          rarity: "normal",
-          initial_mods: [],
-        },
-      ],
-    });
-    setCraftTitle(`Custom ${baseName}`);
+    if (sameClass) {
+      // Preserve Goal Targets, methods, essences & buy-in initial mods when switching within the same class!
+      const oldName = spec.base_item;
+      setSpec({
+        ...spec,
+        base_item: baseName,
+        buy_in_bases: spec.buy_in_bases.map((b) => ({
+          ...b,
+          name: b.name.includes(oldName) ? b.name.replace(oldName, baseName) : b.name,
+        })),
+      });
+      setCraftTitle((prev) => (prev.includes(oldName) ? prev.replace(oldName, baseName) : `Custom ${baseName}`));
+    } else {
+      setSpec({
+        ...spec,
+        base_item: baseName,
+        enabled_methods: nextIsTablet ? Array.from(TABLET_LEGAL_METHODS) : spec.enabled_methods,
+        essences: nextIsTablet ? [] : spec.essences,
+        goal: { ...spec.goal, all_of: [] },
+        buy_in_bases: [
+          {
+            name: `Clean Normal ${baseName}`,
+            cost: nextIsTablet ? 0.05 : 0.1,
+            rarity: "normal",
+            initial_mods: [],
+          },
+        ],
+      });
+      setCraftTitle(`Custom ${baseName}`);
+    }
     setSolution(null);
   };
 
@@ -587,6 +633,68 @@ export function VisualPlannerTab({
                 />
               </div>
             </div>
+
+            {/* Selected Base Stats & Implicits + Same-Class Base Switcher */}
+            {currentBaseEntry && (currentBaseEntry.base_stats_summary || (currentBaseEntry.implicits && currentBaseEntry.implicits.length > 0)) && (
+              <div
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  background: "var(--bg-card)",
+                  border: "1px solid var(--border)",
+                  fontSize: 11.5,
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                  <strong style={{ color: "var(--text)" }}>{currentBaseEntry.name}</strong>
+                  {currentBaseEntry.req_level ? (
+                    <span className="num" style={{ color: "var(--muted)", fontSize: 11 }}>
+                      Req lvl {currentBaseEntry.req_level}
+                    </span>
+                  ) : null}
+                </div>
+                {currentBaseEntry.base_stats_summary && (
+                  <div className="num" style={{ color: "var(--gold-bright)", marginTop: 2 }}>
+                    {currentBaseEntry.base_stats_summary}
+                  </div>
+                )}
+                {currentBaseEntry.implicits && currentBaseEntry.implicits.length > 0 ? (
+                  <div style={{ color: "var(--crafted)", marginTop: 3 }}>
+                    {currentBaseEntry.implicits.map((imp, idx) => (
+                      <div key={idx}>• {imp}</div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ color: "var(--muted)", marginTop: 2, fontSize: 11 }}>
+                    No implicit modifier (pure base stats)
+                  </div>
+                )}
+
+                {sameClassBases.length > 1 && (
+                  <div style={{ marginTop: 7, paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+                    <div style={{ fontSize: 10.5, color: "var(--muted)", marginBottom: 4 }}>
+                      Switch {currentBaseEntry.item_class} base (keeps your Goal Targets):
+                    </div>
+                    <div className="chip-grid">
+                      {sameClassBases.map((b) => {
+                        const isSelected = b.name === spec.base_item;
+                        return (
+                          <button
+                            key={b.name}
+                            className={`chip ${isSelected ? "on" : ""}`}
+                            style={{ padding: "2px 8px", fontSize: 11 }}
+                            onClick={() => handleBaseChange(b.name)}
+                            title={`${b.name}${b.base_stats_summary ? ` — ${b.base_stats_summary}` : ""}${b.implicits?.length ? ` | Implicit: ${b.implicits.join(", ")}` : ""}`}
+                          >
+                            {b.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
