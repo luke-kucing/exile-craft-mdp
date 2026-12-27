@@ -1173,35 +1173,48 @@ impl CraftService {
                 if base.name.trim().is_empty() {
                     continue;
                 }
-                if matches!(
+                let craftable_class = matches!(
                     base.item_class.as_str(),
-                    "StackableCurrency"
-                        | "Currency"
-                        | "SkillGem"
-                        | "SupportGem"
-                        | "MetaGem"
-                        | "Active Skill Gem"
-                        | "Support Skill Gem"
-                        | "UncutSkillGem"
-                        | "UncutSupportGem"
-                        | "UncutSpiritGem"
-                        | "QuestItem"
-                        | "HideoutDoodad"
-                        | "Microtransaction"
-                        | "MapFragment"
-                        | "DivinationCard"
-                        | "InstanceLocalItem"
-                        | "PinnacleKey"
-                        | "Omen"
-                        | "SoulCore"
-                        | "Rune"
-                        | "Socketable"
-                        | "ExpeditionLogbook"
-                        | "VaultKey"
-                        | "TrialCoin"
-                        | "Barya"
-                        | "Ultimatum"
-                ) {
+                    "Amulet"
+                        | "Belt"
+                        | "Body Armour"
+                        | "Boots"
+                        | "Bow"
+                        | "Buckler"
+                        | "Claw"
+                        | "CrestShield"
+                        | "Crossbow"
+                        | "Dagger"
+                        | "Flail"
+                        | "Focus"
+                        | "Gloves"
+                        | "Helmet"
+                        | "Jewel"
+                        | "LifeFlask"
+                        | "ManaFlask"
+                        | "One Hand Axe"
+                        | "One Hand Mace"
+                        | "One Hand Sword"
+                        | "Quiver"
+                        | "Ring"
+                        | "Sceptre"
+                        | "Shield"
+                        | "Spear"
+                        | "Staff"
+                        | "Talisman"
+                        | "Targe"
+                        | "TowerAugmentation"
+                        | "TowerShield"
+                        | "Trap"
+                        | "TrapTool"
+                        | "Two Hand Axe"
+                        | "Two Hand Mace"
+                        | "Two Hand Sword"
+                        | "UtilityFlask"
+                        | "Wand"
+                        | "Warstaff"
+                );
+                if !craftable_class {
                     continue;
                 }
                 if base.release_state.as_deref() == Some("unreleased") {
@@ -1439,7 +1452,7 @@ impl CraftService {
         let (shopping_list, cost_by_milestone, expected_steps) = if req.include_analytics {
             let analytics = analyze_policy(&best.solved.graph, &best.solved.solution, &pool);
             let denom = analytics.total_attributed_cost.max(1e-12);
-            let total_targets = pool.goal.targets.len();
+            let total_targets = pool.goal.goal_target_count();
             let milestones = analytics
                 .cost_by_milestone
                 .into_iter()
@@ -1666,34 +1679,34 @@ impl CraftService {
                         && (spec.has_method(CraftingMethod::HomogenisingExalt)
                             || spec.has_method(CraftingMethod::HomogenisingCoronation));
 
-                    let mut best_tuple = None;
-                    let mut best_total = f64::INFINITY;
-                    for b in bases {
-                        let start = pool.state_from_buy_in_base(&b, &spec, track_w, track_h)?;
-                        let eng = ActionEngine::new(
-                            &dataset,
-                            &pool,
-                            &spec,
-                            prices.clone(),
-                            start,
-                            b.cost,
-                        );
-                        let solved = solve_mdp_with_mode(
-                            &dataset,
-                            &pool,
-                            &eng,
-                            start,
-                            spec.risk.max_states,
-                            None,
-                        )?;
-                        let tot = b.cost + solved.solution.start_cost(&solved.graph);
-                        if tot < best_total {
-                            best_total = tot;
-                            best_tuple = Some((b, eng, solved.graph, solved.solution));
-                        }
-                    }
-                    let (best_base, best_eng, graph, sol) =
-                        best_tuple.ok_or_else(|| anyhow!("no valid buy-in bases"))?;
+                    let solved_bases: Vec<(BuyInBase, ActionEngine, MdpGraph, crate::solver::policy_iteration::PolicySolution, f64)> = bases
+                        .into_par_iter()
+                        .map(|b| -> Result<_> {
+                            let start = pool.state_from_buy_in_base(&b, &spec, track_w, track_h)?;
+                            let eng = ActionEngine::new(
+                                &dataset,
+                                &pool,
+                                &spec,
+                                prices.clone(),
+                                start,
+                                b.cost,
+                            );
+                            let solved = solve_mdp_with_mode(
+                                &dataset,
+                                &pool,
+                                &eng,
+                                start,
+                                spec.risk.max_states,
+                                None,
+                            )?;
+                            let tot = b.cost + solved.solution.start_cost(&solved.graph);
+                            Ok((b, eng, solved.graph, solved.solution, tot))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let (best_base, best_eng, graph, sol, _best_total) = solved_bases
+                        .into_iter()
+                        .min_by(|a, b| a.4.total_cmp(&b.4))
+                        .ok_or_else(|| anyhow!("no valid buy-in bases"))?;
                     let craft_ev = sol.start_cost(&graph);
                     let total_ev = best_base.cost + craft_ev;
                     let warnings = best_eng.price_warnings(&pool);
@@ -3361,14 +3374,134 @@ fn extract_playbook(
         }
     }
 
-    let max_hits = pool.goal.targets.len();
+    let max_hits = pool.goal.goal_target_count();
+
+    let opt_edges = |sid: usize| -> Vec<(usize, f64)> {
+        let Some(ai) = policy[sid] else {
+            return Vec::new();
+        };
+        let act = &graph.actions[sid][ai];
+        let mut map: HashMap<usize, f64> = HashMap::new();
+        match &act.transition {
+            IndexedTransition::Standard(edges) => {
+                for &(nid, p) in edges {
+                    if p > 0.0 {
+                        *map.entry(nid).or_insert(0.0) += p;
+                    }
+                }
+            }
+            IndexedTransition::ChoiceReveal(draws)
+            | IndexedTransition::ChoiceRevealWithReroll(draws) => {
+                for (p, opts) in draws {
+                    if let Some(&best_nid) = opts
+                        .iter()
+                        .min_by(|&&a, &&b| values[a].total_cmp(&values[b]))
+                    {
+                        *map.entry(best_nid).or_insert(0.0) += *p;
+                    }
+                }
+            }
+        }
+        map.into_iter().collect()
+    };
+
+    // Trace a causally connected main path from `start_id` forward across milestones.
+    let mut main_by_milestone: HashMap<usize, usize> = HashMap::new();
+    let mut cur_sid = graph.start_id;
+    let mut cur_m = pool.goal.goal_progress(&graph.states[cur_sid]);
+    if cur_m < max_hits {
+        main_by_milestone.insert(cur_m, cur_sid);
+    }
+
+    for _ in 0..max_hits {
+        if cur_m >= max_hits {
+            break;
+        }
+        let cur_mask = graph.states[cur_sid].target_mask;
+        let cur_val = values[cur_sid];
+        let mut plateau_visited: HashSet<usize> = HashSet::new();
+        let mut plateau_q: VecDeque<(usize, usize, f64)> = VecDeque::new();
+        let mut advancing: HashMap<usize, f64> = HashMap::new();
+        plateau_visited.insert(cur_sid);
+        plateau_q.push_back((cur_sid, 0, 1.0));
+
+        while let Some((sid, depth, mass)) = plateau_q.pop_front() {
+            if depth >= 10 {
+                continue;
+            }
+            for (nid, p) in opt_edges(sid) {
+                if nid == sid || graph.is_goal[nid] {
+                    continue;
+                }
+                let nm = pool.goal.goal_progress(&graph.states[nid]);
+                if nm > cur_m && nm < max_hits {
+                    *advancing.entry(nid).or_insert(0.0) += mass * p;
+                } else if nm == cur_m
+                    && (graph.states[nid].target_mask & cur_mask) == cur_mask
+                    && plateau_visited.insert(nid)
+                {
+                    plateau_q.push_back((nid, depth + 1, mass * p));
+                }
+            }
+        }
+        if advancing.is_empty() {
+            let mut pv2: HashSet<usize> = HashSet::new();
+            let mut pq2: VecDeque<(usize, usize, f64)> = VecDeque::new();
+            pv2.insert(cur_sid);
+            pq2.push_back((cur_sid, 0, 1.0));
+            while let Some((sid, depth, mass)) = pq2.pop_front() {
+                if depth >= 8 {
+                    continue;
+                }
+                for (nid, p) in opt_edges(sid) {
+                    if nid == sid || graph.is_goal[nid] {
+                        continue;
+                    }
+                    let nm = pool.goal.goal_progress(&graph.states[nid]);
+                    if nm > cur_m && nm < max_hits {
+                        *advancing.entry(nid).or_insert(0.0) += mass * p;
+                    } else if nm <= cur_m && pv2.insert(nid) {
+                        pq2.push_back((nid, depth + 1, mass * p));
+                    }
+                }
+            }
+        }
+
+        let best_next = advancing.into_iter().min_by(|&(a, pa), &(b, pb)| {
+            let sa = &graph.states[a];
+            let sb = &graph.states[b];
+            let sup_a = (sa.target_mask & cur_mask) == cur_mask;
+            let sup_b = (sb.target_mask & cur_mask) == cur_mask;
+            let dec_a = values[a] <= cur_val + 1e-6;
+            let dec_b = values[b] <= cur_val + 1e-6;
+            let clean_a = sa.blocked_target_mask == 0;
+            let clean_b = sb.blocked_target_mask == 0;
+            let step1_a = pool.goal.goal_progress(sa) == cur_m + 1;
+            let step1_b = pool.goal.goal_progress(sb) == cur_m + 1;
+            sup_b
+                .cmp(&sup_a)
+                .then_with(|| dec_b.cmp(&dec_a))
+                .then_with(|| clean_b.cmp(&clean_a))
+                .then_with(|| step1_b.cmp(&step1_a))
+                .then_with(|| values[a].total_cmp(&values[b]))
+                .then_with(|| pb.total_cmp(&pa))
+        });
+
+        let Some((next_sid, _)) = best_next else {
+            break;
+        };
+        cur_sid = next_sid;
+        cur_m = pool.goal.goal_progress(&graph.states[cur_sid]);
+        main_by_milestone.insert(cur_m, cur_sid);
+    }
+
     let mut selected: Vec<usize> = Vec::new();
     let per_milestone = (max_rows / (max_hits.max(1))).clamp(4, 6);
     for hits in 0..max_hits {
         let mut group: Vec<usize> = reachable_order
             .iter()
             .copied()
-            .filter(|&sid| pool.goal.target_hits(&graph.states[sid]) == hits)
+            .filter(|&sid| pool.goal.goal_progress(&graph.states[sid]) == hits)
             .collect();
         group.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
 
@@ -3382,7 +3515,17 @@ fn extract_playbook(
         let mut seen_target_action: HashSet<(u8, u8, &str)> = HashSet::new();
         let mut added = 0usize;
 
-        if hits == pool.goal.target_hits(&graph.states[graph.start_id]) {
+        if let Some(&main_sid) = main_by_milestone.get(&hits) {
+            selected.push(main_sid);
+            if let Some(ai) = policy[main_sid] {
+                let act_name = graph.actions[main_sid][ai].name.as_str();
+                let st = &graph.states[main_sid];
+                seen_actions.insert(act_name);
+                seen_vis_action.insert((visible_state_key(st), act_name));
+                seen_target_action.insert((st.target_mask, st.blocked_target_mask, act_name));
+            }
+            added += 1;
+        } else if hits == pool.goal.goal_progress(&graph.states[graph.start_id]) {
             selected.push(graph.start_id);
             if let Some(ai) = policy[graph.start_id] {
                 let act_name = graph.actions[graph.start_id][ai].name.as_str();
@@ -3502,7 +3645,7 @@ fn extract_playbook(
             describe_state_structured(st, pool);
 
         rows.push(PlaybookRow {
-            milestone_hits: pool.goal.target_hits(st),
+            milestone_hits: pool.goal.goal_progress(st),
             state_label: st.describe_with_cap(
                 &pool.goal.targets,
                 pool.max_prefixes,
@@ -4824,6 +4967,6 @@ fn default_sell_price_for_preset(id: &str, spec: &CraftSpec) -> f64 {
     } else if id.contains("gemini_bow") {
         20.0
     } else {
-        spec.risk.budget.unwrap_or(10.0) * 1.4
+        ((spec.risk.budget.unwrap_or(10.0) * 1.4) * 100.0).round() / 100.0
     }
 }

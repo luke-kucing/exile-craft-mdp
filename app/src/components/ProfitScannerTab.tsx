@@ -1,22 +1,28 @@
-import { useEffect, useState } from "react";
-import { TrendingUp, Play, ExternalLink } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { TrendingUp, Play, Square, ExternalLink } from "lucide-react";
 import { api, formatMulti, formatShort } from "../api/client";
-import type { PresetSummary, PriceSnapshot, ProfitScanResponse } from "../types";
+import { wasmSolveCraft } from "../api/wasmClient";
+import type { ComputeMode, PresetSummary, PriceSnapshot, ProfitScanRow } from "../types";
 
 interface Props {
   presets: PresetSummary[];
   prices: PriceSnapshot | null;
+  computeMode: ComputeMode;
   onOpenInPlanner: (presetId: string) => void;
 }
 
-export function ProfitScannerTab({ presets, prices, onOpenInPlanner }: Props) {
+export function ProfitScannerTab({ presets, prices, computeMode, onOpenInPlanner }: Props) {
   const poe2Presets = presets.filter((p) => p.game === "poe2");
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [sellPrices, setSellPrices] = useState<Record<string, number>>({});
-  const [maxStates, setMaxStates] = useState(12000);
-  const [scanResult, setScanResult] = useState<ProfitScanResponse | null>(null);
+  const [maxStates, setMaxStates] = useState(8000);
+  const [rows, setRows] = useState<ProfitScanRow[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [completedCount, setCompletedCount] = useState(0);
+  const [totalCount, setTotalCount] = useState(0);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const cancelRef = useRef(false);
 
   useEffect(() => {
     if (poe2Presets.length === 0) return;
@@ -24,7 +30,6 @@ export function ProfitScannerTab({ presets, prices, onOpenInPlanner }: Props) {
       if (Object.keys(prev).length > 0) return prev;
       const init: Record<string, boolean> = {};
       for (const p of poe2Presets) {
-        // Default select the fast, curated PoE2 1.0 crafts
         init[p.id] =
           p.id.includes("gloves_haunted") ||
           p.id.includes("gloves_katla_ignite") ||
@@ -41,39 +46,147 @@ export function ProfitScannerTab({ presets, prices, onOpenInPlanner }: Props) {
       if (Object.keys(prev).length > 0) return prev;
       const init: Record<string, number> = {};
       for (const p of poe2Presets) {
-        init[p.id] = p.suggested_sell_price;
+        init[p.id] = Number(p.suggested_sell_price.toFixed(2));
       }
       return init;
     });
   }, [presets]);
 
-  const runScan = async () => {
-    const targets = poe2Presets
-      .filter((p) => selectedIds[p.id])
-      .map((p) => ({
-        preset_id: p.id,
-        sell_price: sellPrices[p.id] ?? p.suggested_sell_price,
-      }));
-    if (targets.length === 0) return;
+  const sortRows = (list: ProfitScanRow[]) =>
+    [...list].sort((a, b) => {
+      if (!!a.error !== !!b.error) return a.error ? 1 : -1;
+      return b.expected_profit - a.expected_profit;
+    });
 
+  const handleCancel = () => {
+    cancelRef.current = true;
+  };
+
+  const runScan = async () => {
+    const selected = poe2Presets.filter((p) => selectedIds[p.id]);
+    if (selected.length === 0) return;
+
+    cancelRef.current = false;
     setScanning(true);
     setError(null);
+    setRows([]);
+    setCompletedCount(0);
+    setTotalCount(selected.length);
+    setElapsedMs(0);
+
+    const tStart = performance.now();
+    const timer = window.setInterval(() => {
+      setElapsedMs(performance.now() - tStart);
+    }, 200);
+
+    const concurrency = computeMode === "wasm" ? 1 : Math.min(4, selected.length);
+    let nextIdx = 0;
+
+    const runOne = async (p: PresetSummary): Promise<ProfitScanRow> => {
+      const sell = Number((sellPrices[p.id] ?? p.suggested_sell_price).toFixed(2));
+      if (computeMode === "wasm") {
+        const t0 = performance.now();
+        try {
+          const sol = await wasmSolveCraft({
+            spec: p.spec,
+            repoe_dir: p.repoe_dir,
+            budget: sell,
+            max_states_override: Math.min(p.spec.risk?.max_states ?? maxStates, maxStates),
+            max_policy_rows: 4,
+            include_analytics: false,
+            prices_override: prices?.prices,
+          });
+          const totalEv = sol.optimal_total_ev;
+          const profit = sell - totalEv;
+          const roi = totalEv > 1e-9 ? (100 * profit) / totalEv : 0;
+          return {
+            preset_id: p.id,
+            title: p.title,
+            base_item: p.base_item,
+            ilvl: p.ilvl,
+            goal: sol.goal,
+            optimal_entry: sol.optimal_entry,
+            buy_cost: sol.optimal_buy_cost,
+            craft_ev: sol.optimal_craft_ev,
+            total_ev: totalEv,
+            total_ev_formatted: formatMulti(totalEv, prices),
+            sell_price: sell,
+            expected_profit: profit,
+            expected_profit_formatted: formatMulti(profit, prices),
+            roi_pct: roi,
+            p50_cost: sol.optimal_buy_cost + sol.risk_neutral.p50,
+            p90_cost: sol.optimal_buy_cost + sol.risk_neutral.p90,
+            prob_within_sell_price: sol.risk_neutral.prob_within_budget ?? 0,
+            first_action: sol.entries[0]?.first_action ?? "GOAL",
+            solve_ms: performance.now() - t0,
+            warnings: sol.warnings,
+          };
+        } catch (e) {
+          return {
+            preset_id: p.id,
+            title: p.title,
+            base_item: p.base_item,
+            ilvl: p.ilvl,
+            goal: "",
+            optimal_entry: "—",
+            buy_cost: 0,
+            craft_ev: 0,
+            total_ev: 0,
+            total_ev_formatted: "—",
+            sell_price: sell,
+            expected_profit: -1e9,
+            expected_profit_formatted: "—",
+            roi_pct: 0,
+            p50_cost: 0,
+            p90_cost: 0,
+            prob_within_sell_price: 0,
+            first_action: "—",
+            solve_ms: performance.now() - t0,
+            warnings: [],
+            error: e instanceof Error ? e.message : String(e),
+          };
+        }
+      } else {
+        const resp = await api.profitScan({
+          targets: [{ preset_id: p.id, sell_price: sell }],
+          max_states: maxStates,
+        });
+        return resp.rows[0];
+      }
+    };
+
     try {
-      const resp = await api.profitScan({ targets, max_states: maxStates });
-      setScanResult(resp);
+      const workers = Array.from({ length: concurrency }, async () => {
+        while (!cancelRef.current) {
+          const i = nextIdx++;
+          if (i >= selected.length) break;
+          const p = selected[i];
+          const row = await runOne(p);
+          if (row) {
+            setRows((prev) => sortRows([...prev, row]));
+          }
+          setCompletedCount((c) => c + 1);
+        }
+      });
+      await Promise.all(workers);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      window.clearInterval(timer);
+      setElapsedMs(performance.now() - tStart);
       setScanning(false);
     }
   };
+
+  const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="card card-gold">
         <div className="card-header">
           <h3 className="card-title">
-            <TrendingUp size={15} color="var(--gold)" /> Multi-Base Profit Scanner (Rayon Parallel)
+            <TrendingUp size={15} color="var(--gold)" /> Multi-Base Profit Scanner (
+            {computeMode === "wasm" ? "Client WASM Worker" : "Parallel Server"})
           </h3>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span style={{ fontSize: 12, color: "var(--muted)" }}>Max States/Craft:</span>
@@ -81,10 +194,11 @@ export function ProfitScannerTab({ presets, prices, onOpenInPlanner }: Props) {
               type="number"
               style={{ width: 88, padding: "5px 8px" }}
               value={maxStates}
-              onChange={(e) => setMaxStates(Number(e.target.value) || 12000)}
+              onChange={(e) => setMaxStates(Number(e.target.value) || 8000)}
             />
             <button
               className="btn btn-sm"
+              disabled={scanning}
               onClick={() => {
                 const all: Record<string, boolean> = {};
                 for (const p of poe2Presets) all[p.id] = true;
@@ -93,12 +207,43 @@ export function ProfitScannerTab({ presets, prices, onOpenInPlanner }: Props) {
             >
               Select All
             </button>
-            <button className="btn btn-primary" disabled={scanning} onClick={runScan}>
-              <Play size={14} />
-              {scanning ? "Scanning in Parallel..." : "Run Profit Scan"}
-            </button>
+            {scanning ? (
+              <button className="btn btn-danger" onClick={handleCancel}>
+                <Square size={13} /> Cancel ({completedCount}/{totalCount})
+              </button>
+            ) : (
+              <button className="btn btn-primary" onClick={runScan}>
+                <Play size={14} /> Run Profit Scan
+              </button>
+            )}
           </div>
         </div>
+
+        {(scanning || (totalCount > 0 && completedCount > 0)) && (
+          <div style={{ marginBottom: 10 }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                fontSize: 11.5,
+                color: "var(--muted)",
+                marginBottom: 4,
+              }}
+            >
+              <span>
+                {scanning
+                  ? `Scanning ${completedCount} of ${totalCount} crafts (${pct}%)…`
+                  : cancelRef.current
+                    ? `Cancelled after ${completedCount} of ${totalCount} crafts`
+                    : `Completed ${completedCount} of ${totalCount} crafts`}
+              </span>
+              <span className="num">{(elapsedMs / 1000).toFixed(1)}s</span>
+            </div>
+            <div className="bar-track" style={{ height: 6 }}>
+              <div className="bar-fill" style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        )}
 
         <div
           style={{
@@ -154,7 +299,7 @@ export function ProfitScannerTab({ presets, prices, onOpenInPlanner }: Props) {
                   type="number"
                   step="0.5"
                   style={{ width: 64, padding: "4px 6px", fontSize: 12 }}
-                  value={sellPrices[p.id] ?? p.suggested_sell_price}
+                  value={sellPrices[p.id] ?? Number(p.suggested_sell_price.toFixed(2))}
                   onChange={(e) =>
                     setSellPrices((prev) => ({
                       ...prev,
@@ -171,12 +316,15 @@ export function ProfitScannerTab({ presets, prices, onOpenInPlanner }: Props) {
 
       {error && <div className="err-box">{error}</div>}
 
-      {scanResult && (
+      {rows.length > 0 && (
         <div className="card">
           <div className="card-header">
-            <h3 className="card-title">Profit Ranking ({scanResult.rows.length} crafts)</h3>
+            <h3 className="card-title">
+              Profit Ranking ({rows.length}
+              {scanning ? `/${totalCount}` : ""} crafts)
+            </h3>
             <span className="num" style={{ fontSize: 12, color: "var(--good)" }}>
-              Completed in {(scanResult.total_ms / 1000).toFixed(2)}s
+              {scanning ? "Updating live…" : `Completed in ${(elapsedMs / 1000).toFixed(2)}s`}
             </span>
           </div>
 
@@ -196,7 +344,7 @@ export function ProfitScannerTab({ presets, prices, onOpenInPlanner }: Props) {
               </tr>
             </thead>
             <tbody>
-              {scanResult.rows.map((r, idx) => {
+              {rows.map((r, idx) => {
                 const profitable = !r.error && r.expected_profit > 0;
                 return (
                   <tr key={r.preset_id} className={idx === 0 && profitable ? "best-row" : ""}>

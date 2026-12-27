@@ -340,11 +340,21 @@ export function EmulatorTab({
     return ["All", ...Array.from(cats)];
   }, [emu?.advice]);
 
+  // Never leave the orb palette blank if the active filter category disappears (e.g. after Abandon/Restart)
+  useEffect(() => {
+    if (paletteFilter !== "All" && !paletteCategories.includes(paletteFilter)) {
+      setPaletteFilter("All");
+    }
+  }, [paletteFilter, paletteCategories]);
+
+  const effectiveFilter =
+    paletteFilter === "All" || paletteCategories.includes(paletteFilter) ? paletteFilter : "All";
+
   const visibleAdvice = useMemo(() => {
     if (!emu) return [];
-    if (paletteFilter === "All") return emu.advice;
-    return emu.advice.filter((a) => classifyAction(a.action_name) === paletteFilter);
-  }, [emu?.advice, paletteFilter]);
+    if (effectiveFilter === "All") return emu.advice;
+    return emu.advice.filter((a) => classifyAction(a.action_name) === effectiveFilter);
+  }, [emu?.advice, effectiveFilter]);
 
   const totalSpentIncludingBase = (emu?.buy_cost ?? 0) + spentCraft;
   const paceDelta = initialEv - (spentCraft + (emu?.remaining_ev ?? 0));
@@ -696,7 +706,7 @@ export function EmulatorTab({
               {paletteCategories.map((cat) => (
                 <button
                   key={cat}
-                  className={`chip ${paletteFilter === cat ? "on" : ""}`}
+                  className={`chip ${effectiveFilter === cat ? "on" : ""}`}
                   style={{ padding: "2px 8px", fontSize: 11 }}
                   onClick={() => setPaletteFilter(cat)}
                 >

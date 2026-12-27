@@ -30,7 +30,7 @@ side = "suffix"
 tier_max = 1
 fractured = true
 [[buy_in_bases.initial_mods]]
-group = "IncreasedAccuracy"
+group = "FireResistance"
 side = "suffix"
 tier_max = 2
 [[buy_in_bases.initial_mods]]

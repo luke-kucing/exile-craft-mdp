@@ -113,7 +113,7 @@
   },
   "IncreasedRarityPrefixT1": {
     "domain": "item",
-    "generation_type": "prefix",
+    "generation_type": "suffix",
     "groups": ["ItemFoundRarityIncrease"],
     "implicit_tags": ["drop"],
     "is_essence_only": false,

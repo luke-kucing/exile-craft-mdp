@@ -30,8 +30,8 @@
 
   "AddArrowsT1": { "domain": "item", "generation_type": "suffix", "groups": ["AdditionalArrows"], "implicit_tags": ["attack"], "name": "of the Volley", "required_level": 82, "spawn_weights": [{ "tag": "bow", "weight": 300 }, { "tag": "default", "weight": 0 }], "stats": [{ "id": "additional_arrows", "min": 2, "max": 2 }] },
 
-  "BowAccuracyT1": { "domain": "item", "generation_type": "suffix", "groups": ["IncreasedAccuracy"], "implicit_tags": ["attack"], "name": "of the Eagle", "required_level": 56, "spawn_weights": [{ "tag": "bow", "weight": 2600 }, { "tag": "default", "weight": 0 }], "stats": [{ "id": "accuracy_rating", "min": 250, "max": 400 }] },
-  "BowAccuracyT2": { "domain": "item", "generation_type": "suffix", "groups": ["IncreasedAccuracy"], "implicit_tags": ["attack"], "name": "of Calm", "required_level": 14, "spawn_weights": [{ "tag": "bow", "weight": 5400 }, { "tag": "default", "weight": 0 }], "stats": [{ "id": "accuracy_rating", "min": 40, "max": 249 }] },
+  "BowAccuracyT1": { "domain": "item", "generation_type": "prefix", "groups": ["IncreasedAccuracy"], "implicit_tags": ["attack"], "name": "Keen", "required_level": 56, "spawn_weights": [{ "tag": "bow", "weight": 2600 }, { "tag": "default", "weight": 0 }], "stats": [{ "id": "accuracy_rating", "min": 250, "max": 400 }] },
+  "BowAccuracyT2": { "domain": "item", "generation_type": "prefix", "groups": ["IncreasedAccuracy"], "implicit_tags": ["attack"], "name": "Sharp", "required_level": 14, "spawn_weights": [{ "tag": "bow", "weight": 5400 }, { "tag": "default", "weight": 0 }], "stats": [{ "id": "accuracy_rating", "min": 40, "max": 249 }] },
 
   "LifeOnKillT1": { "domain": "item", "generation_type": "suffix", "groups": ["LifeOnKill"], "implicit_tags": ["life"], "name": "of Triumph", "required_level": 24, "spawn_weights": [{ "tag": "bow", "weight": 5800 }, { "tag": "default", "weight": 0 }], "stats": [{ "id": "life_on_kill", "min": 15, "max": 35 }] },
 

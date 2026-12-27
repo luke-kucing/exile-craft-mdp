@@ -179,6 +179,7 @@ interface Props {
   presets: PresetSummary[];
   bases: BaseItemCatalogEntry[];
   prices: PriceSnapshot | null;
+  priceVersion?: number;
   computeMode?: ComputeMode;
   openRequest?: { presetId: string; nonce: number } | null;
   onSelectPreset?: (id: string) => void;
@@ -190,6 +191,7 @@ export function VisualPlannerTab({
   presets,
   bases,
   prices,
+  priceVersion = 0,
   computeMode = "server",
   openRequest,
   onSelectPreset,
@@ -211,6 +213,7 @@ export function VisualPlannerTab({
   const [maxStates, setMaxStates] = useState<string>("8000");
 
   const [solution, setSolution] = useState<SolveResponse | null>(null);
+  const [solvedPriceVersion, setSolvedPriceVersion] = useState<number>(0);
   const [solving, setSolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultsTab, setResultsTab] = useState<"playbook" | "snipes" | "cost">("playbook");
@@ -590,6 +593,7 @@ export function VisualPlannerTab({
           ? await wasmSolveCraft({ ...solveParams, prices_override: prices?.prices })
           : await api.solveCraft(solveParams);
       setSolution(resp);
+      setSolvedPriceVersion(priceVersion);
       setTradeLinks({});
       setTargetSellPrice((prev) =>
         prev && Number(prev) > 0 ? prev : (resp.optimal_total_ev * 1.25).toFixed(1)
@@ -994,7 +998,10 @@ export function VisualPlannerTab({
         <div className="card">
           <div className="card-header">
             <h3 className="card-title">
-              Goal Targets ({spec.goal.all_of.length + (spec.goal.at_least_groups?.length ?? 0)})
+              Goal Targets (
+              {spec.goal.all_of.length +
+                (spec.goal.at_least_groups ?? []).reduce((acc, g) => acc + g.k, 0)}
+              )
             </h3>
             <span style={{ fontSize: 11, color: "var(--muted)" }}>All required</span>
           </div>
@@ -1495,6 +1502,24 @@ export function VisualPlannerTab({
           </div>
         ) : (
           <>
+            {priceVersion !== solvedPriceVersion && (
+              <div
+                className="warn-box"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                }}
+              >
+                <span>
+                  Live prices changed since this craft was solved — costs below may be stale.
+                </span>
+                <button className="btn btn-sm btn-primary" disabled={solving} onClick={handleSolve}>
+                  <Play size={12} /> Re-solve Now
+                </button>
+              </div>
+            )}
             {solution.warnings.length > 0 && (
               <div className="warn-box">
                 <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
@@ -1570,11 +1595,11 @@ export function VisualPlannerTab({
                     if (!activeEntry) return null;
                     const isLateRef = activeEntry.solver_engine === "late_refinement";
                     const isLao = activeEntry.solver_engine === "lao_star";
-                    const engineTag = isLateRef ? "Late-Ref" : isLao ? "LAO*" : "BFS";
+                    const engineTag = isLateRef ? "Smart Search" : isLao ? "LAO*" : "Exact BFS";
                     const label =
                       (isLateRef || isLao) && activeEntry.envelope_states != null
-                        ? `${engineTag} · ${activeEntry.envelope_states.toLocaleString()}/${activeEntry.states.toLocaleString()} st`
-                        : `${engineTag} · ${activeEntry.states.toLocaleString()} st`;
+                        ? `${engineTag} · ${activeEntry.states.toLocaleString()} states`
+                        : `${engineTag} · ${activeEntry.states.toLocaleString()} states`;
                     const title = isLateRef
                       ? `Phase 2 Price-Conditioned Late-Milestone Refinement (${(activeEntry.expanded_states ?? activeEntry.states).toLocaleString()} expanded, ${activeEntry.envelope_states?.toLocaleString() ?? "?"} optimal envelope, ${activeEntry.states.toLocaleString()} closed graph states)`
                       : isLao
@@ -1604,10 +1629,11 @@ export function VisualPlannerTab({
                     );
                   })()}
                 </div>
-                <div className="kpi-sub" title={solution.goal}>
+                <div className="kpi-sub" title={solution.pruned_methods?.join(" | ") || solution.goal}>
                   {solution.pruned_methods && solution.pruned_methods.length > 0 ? (
                     <span style={{ color: "var(--crafted)" }}>
-                      Auto-pruned: {solution.pruned_methods.join(", ")}
+                      Skipped {solution.pruned_methods.length} unprofitable method
+                      {solution.pruned_methods.length === 1 ? "" : "s"} (hover for details)
                     </span>
                   ) : (
                     spec.goal.all_of
@@ -1701,6 +1727,17 @@ export function VisualPlannerTab({
                           </strong>
                         </>
                       )}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 3 }}>
+                      Avg{" "}
+                      <strong className="num" style={{ color: "var(--text)" }}>
+                        {(solution.expected_steps ?? solution.risk_neutral.avg_steps).toFixed(0)} total clicks
+                      </strong>{" "}
+                      across misses &amp; recovery plays (expected total:{" "}
+                      <strong className="num" style={{ color: "var(--gold-bright)" }}>
+                        {formatShort(solution.optimal_total_ev, prices)}
+                      </strong>
+                      ). Main path below traces the clean hit-by-hit route.
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -2150,6 +2187,7 @@ export function VisualPlannerTab({
                 </div>
                 <RiskChart
                   buyCost={solution.optimal_buy_cost}
+                  exactCraftEv={solution.optimal_craft_ev}
                   riskNeutral={solution.risk_neutral}
                   riskAverse={solution.risk_averse}
                   budgetSafe={solution.budget_safe}

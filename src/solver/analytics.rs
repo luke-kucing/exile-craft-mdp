@@ -122,7 +122,7 @@ pub fn analyze_policy(
         e.0 += mu[s];
         e.1 += spend;
 
-        let hits = pool.goal.target_hits(&graph.states[s]);
+        let hits = pool.goal.goal_progress(&graph.states[s]);
         let me = milestone_map.entry(hits).or_insert((0.0, 0.0));
         me.0 += mu[s];
         me.1 += spend;

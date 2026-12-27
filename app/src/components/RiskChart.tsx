@@ -3,6 +3,7 @@ import { formatShort } from "../api/client";
 
 interface Props {
   buyCost: number;
+  exactCraftEv?: number;
   riskNeutral: PolicyProfile;
   riskAverse: PolicyProfile;
   budgetSafe?: PolicyProfile;
@@ -15,6 +16,7 @@ interface Props {
 
 export function RiskChart({
   buyCost,
+  exactCraftEv,
   riskNeutral,
   riskAverse,
   budgetSafe,
@@ -32,14 +34,28 @@ export function RiskChart({
   );
 
   const rows = [
-    { label: "Risk-Neutral (min EV)", prof: riskNeutral, accent: "#d4a853" },
-    { label: "Risk-Averse (λ=0.05)", prof: riskAverse, accent: "#38bdf8" },
+    {
+      label: "Risk-Neutral (min EV)",
+      prof: riskNeutral,
+      accent: "#d4a853",
+      exactTotal: exactCraftEv !== undefined ? buyCost + exactCraftEv : undefined,
+      isBudgetCapped: false,
+    },
+    {
+      label: "Risk-Averse (lower variance)",
+      prof: riskAverse,
+      accent: "#38bdf8",
+      exactTotal: undefined,
+      isBudgetCapped: false,
+    },
     ...(budgetSafe
       ? [
           {
-            label: `Budget-Safe (≤${budget?.toFixed(1)}d)`,
+            label: `Budget-Safe (≤${budget?.toFixed(1)}d · stops if broke)`,
             prof: budgetSafe,
             accent: "#4ade80",
+            exactTotal: undefined,
+            isBudgetCapped: true,
           },
         ]
       : []),
@@ -49,12 +65,14 @@ export function RiskChart({
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div>
         <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 8 }}>
-          Total Cost Distribution (including {buyCost.toFixed(2)}d base buy-in) — Median / Mean / p90 / p99
+          Total Cost Distribution (including {buyCost.toFixed(2)}d base buy-in · 10,000 Monte Carlo
+          rollouts) — Median / Mean (±SE) / p90 / p99
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {rows.map((r) => {
             const p50 = buyCost + r.prof.p50;
-            const mean = buyCost + r.prof.mean;
+            const mean = r.exactTotal ?? buyCost + r.prof.mean;
+            const se = r.prof.std_dev / 100; // 10,000 Monte Carlo rollouts -> sqrt(10000) = 100
             const p90 = buyCost + r.prof.p90;
             const p99 = buyCost + r.prof.p99;
             return (
@@ -63,19 +81,25 @@ export function RiskChart({
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 6,
                     fontSize: 12,
                     marginBottom: 4,
                   }}
                 >
                   <span style={{ fontWeight: 600 }}>{r.label}</span>
                   <span className="num" style={{ color: "var(--muted)" }}>
-                    p50 <strong style={{ color: "var(--text)" }}>{formatShort(p50, prices)}</strong> ·
-                    mean <strong style={{ color: r.accent }}>{formatShort(mean, prices)}</strong> ·
-                    p90 {formatShort(p90, prices)} · p99 {formatShort(p99, prices)}
+                    p50 <strong style={{ color: "var(--text)" }}>{p50.toFixed(2)}d</strong> ·{" "}
+                    {r.isBudgetCapped ? "avg spend (incl. aborts)" : r.exactTotal !== undefined ? "exact EV" : "MC mean"}{" "}
+                    <strong style={{ color: r.accent }}>{mean.toFixed(2)}d</strong>
+                    {!r.exactTotal && se >= 0.01 && (
+                      <span style={{ fontSize: 11, opacity: 0.8 }}> (±{se.toFixed(2)}d)</span>
+                    )}{" "}
+                    · p90 {p90.toFixed(2)}d · p99 {p99.toFixed(2)}d
                     {r.prof.prob_within_budget !== undefined && (
                       <>
                         {" "}
-                        · P(≤B){" "}
+                        · P(finish ≤B){" "}
                         <strong style={{ color: "var(--good)" }}>
                           {(r.prof.prob_within_budget * 100).toFixed(1)}%
                         </strong>
@@ -135,7 +159,10 @@ export function RiskChart({
         </div>
         {budgetDpProb !== undefined && (
           <div style={{ fontSize: 11.5, color: "var(--good)", marginTop: 6 }}>
-            Exact Budget-Survival DP probability: <span className="num">{(budgetDpProb * 100).toFixed(1)}%</span>
+            Exact Budget-Survival DP finish probability: <span className="num">{(budgetDpProb * 100).toFixed(1)}%</span>
+            <span style={{ color: "var(--muted)", marginLeft: 8 }}>
+              (Budget-Safe stops crafting once budget B is exhausted, so its avg spend includes incomplete runs.)
+            </span>
           </div>
         )}
       </div>

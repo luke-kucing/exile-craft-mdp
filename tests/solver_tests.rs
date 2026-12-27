@@ -3355,3 +3355,146 @@ fn test_emulator_abandon_and_recycle_restart_actions_reset_item() {
     );
     assert_eq!(t_restarted.item.mods.len(), t_init.item.mods.len());
 }
+
+#[test]
+fn test_sample_repoe_affix_sides_match_live_repoe() {
+    use std::collections::{HashMap, HashSet};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let live_path = root.join("data/live/repoe/mods.json");
+    if !live_path.exists() {
+        return;
+    }
+    let live_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&live_path).unwrap()).unwrap();
+    let mut live_sides: HashMap<String, HashSet<String>> = HashMap::new();
+    for (_, m) in live_val.as_object().unwrap() {
+        let Some(gt) = m.get("generation_type").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if gt != "prefix" && gt != "suffix" {
+            continue;
+        }
+        if let Some(groups) = m.get("groups").and_then(|v| v.as_array()) {
+            for g in groups.iter().filter_map(|v| v.as_str()) {
+                live_sides
+                    .entry(g.to_string())
+                    .or_default()
+                    .insert(gt.to_string());
+            }
+        }
+    }
+
+    let mut mismatches = Vec::new();
+    for entry in std::fs::read_dir(root.join("data")).unwrap().flatten() {
+        let p = entry.path();
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.starts_with("repoe_") || !p.join("mods.json").exists() {
+            continue;
+        }
+        let sample_val: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(p.join("mods.json")).unwrap()).unwrap();
+        for (mod_id, m) in sample_val.as_object().unwrap() {
+            let Some(gt) = m.get("generation_type").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if let Some(groups) = m.get("groups").and_then(|v| v.as_array()) {
+                for g in groups.iter().filter_map(|v| v.as_str()) {
+                    if let Some(allowed) = live_sides.get(g) {
+                        if !allowed.contains(gt) {
+                            mismatches.push(format!(
+                                "{name}/{mod_id}: group={g} sample={gt} live={allowed:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "sample RePoE affix side mismatches vs data/live/repoe:\n{}",
+        mismatches.join("\n")
+    );
+}
+
+#[test]
+fn test_connected_playbook_and_at_least_group_progress() {
+    use exile_craft_mdp::service::{CompileGoalRequest, CraftService, SolveRequest};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let svc = CraftService::new(root.to_path_buf()).unwrap();
+    let compiled = svc
+        .compile_natural_goal(&CompileGoalRequest {
+            prompt: "ring with 100 life rarity 75 ele res".to_string(),
+            current_base: None,
+            ilvl: Some(82),
+            method_mode: None,
+        })
+        .unwrap();
+    let solved = svc
+        .solve(&SolveRequest {
+            spec: compiled.spec.clone(),
+            repoe_dir: Some(compiled.repoe_dir.clone()),
+            budget: compiled.spec.risk.budget,
+            max_states_override: Some(6_000),
+            max_policy_rows: 24,
+            include_analytics: true,
+            solver_mode: None,
+        })
+        .unwrap();
+
+    // Goal has 2 required + 2 of 3 resistances = 4 total targets.
+    // Non-goal playbook rows must strictly have milestone_hits < 4 (never "4 of 4" when missing Rarity!).
+    for row in &solved.playbook {
+        assert!(
+            row.milestone_hits < 4,
+            "non-goal playbook row '{}' reported milestone_hits={} >= 4",
+            row.state_label,
+            row.milestone_hits
+        );
+    }
+
+    // Main row (first row of each phase) must have monotonically non-increasing remaining EV
+    // and carry forward its hit target groups cleanly!
+    let mut main_rows = Vec::new();
+    let mut seen_phases = std::collections::HashSet::new();
+    for row in &solved.playbook {
+        if seen_phases.insert(row.milestone_hits) {
+            main_rows.push(row);
+        }
+    }
+    main_rows.sort_by_key(|r| r.milestone_hits);
+    assert!(main_rows.len() >= 2, "expected multi-step playbook");
+    for pair in main_rows.windows(2) {
+        let prev = pair[0];
+        let next = pair[1];
+        assert!(
+            next.remaining_ev <= prev.remaining_ev + 1e-6,
+            "playbook Avg Left went UP from phase {} ({:.3}d) to phase {} ({:.3}d)",
+            prev.milestone_hits,
+            prev.remaining_ev,
+            next.milestone_hits,
+            next.remaining_ev
+        );
+        let prev_hits: std::collections::HashSet<&str> = prev
+            .mod_tags
+            .iter()
+            .filter(|m| !m.blocked)
+            .map(|m| m.group.as_str())
+            .collect();
+        let next_hits: std::collections::HashSet<&str> = next
+            .mod_tags
+            .iter()
+            .filter(|m| !m.blocked)
+            .map(|m| m.group.as_str())
+            .collect();
+        assert!(
+            prev_hits.is_subset(&next_hits),
+            "playbook step {} hits {:?} vanished in step {} hits {:?}",
+            prev.milestone_hits,
+            prev_hits,
+            next.milestone_hits,
+            next_hits
+        );
+    }
+}

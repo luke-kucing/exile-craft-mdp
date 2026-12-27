@@ -155,11 +155,29 @@ Area contains 1 additional Abyss`;
 
 function cleanBaseForSpec(spec: CraftSpec): string {
   const cleanName = spec.base_item.split("(")[0].trim();
-  const isNormalStart =
+  const hasNormalPipeline =
     spec.enabled_methods.includes("transmute_augment") ||
+    spec.enabled_methods.includes("greater_transmute_augment") ||
+    spec.enabled_methods.includes("perfect_transmute_augment") ||
     spec.enabled_methods.includes("alchemy");
-  const rarity = isNormalStart ? "Normal" : "Rare";
-  return `Rarity: ${rarity}\n${cleanName}\n--------\nItem Level: ${spec.ilvl}`;
+  if (hasNormalPipeline) {
+    return `Rarity: Normal\n${cleanName}\n--------\nItem Level: ${spec.ilvl}`;
+  }
+  const starter = spec.buy_in_bases[0];
+  if (starter && starter.initial_mods.length > 0) {
+    const rarityLabel =
+      starter.rarity === "magic" ? "Magic" : starter.rarity === "normal" ? "Normal" : "Rare";
+    const lines = starter.initial_mods.map((m) => {
+      const tags = [
+        m.fractured ? " (fractured)" : "",
+        m.desecrated ? " (desecrated)" : "",
+        m.crafted ? " (crafted)" : "",
+      ].join("");
+      return `${m.group}T${m.tier_max}${tags}`;
+    });
+    return `Rarity: ${rarityLabel}\n${cleanName}\n--------\nItem Level: ${spec.ilvl}\n--------\n${lines.join("\n")}`;
+  }
+  return `Rarity: Normal\n${cleanName}\n--------\nItem Level: ${spec.ilvl}`;
 }
 
 function sampleForSpec(spec: CraftSpec): string {

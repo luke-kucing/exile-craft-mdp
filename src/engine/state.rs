@@ -567,6 +567,26 @@ impl GoalEvaluator {
         s.target_mask.count_ones() as usize
     }
 
+    /// Total number of target conditions required to complete the goal
+    /// (`all_of` count + sum of `k` across all `at_least_groups`).
+    pub fn goal_target_count(&self) -> usize {
+        let req = self.required_mask.count_ones() as usize;
+        let grp: usize = self.at_least_masks.iter().map(|&(k, _)| k).sum();
+        req + grp
+    }
+
+    /// Effective goal progress (`0..=goal_target_count()`): caps each `at_least(k, ...)`
+    /// group at `k` so extra hits in an already-satisfied group never inflate progress.
+    pub fn goal_progress(&self, s: &CraftState) -> usize {
+        let req = (s.target_mask & self.required_mask).count_ones() as usize;
+        let grp: usize = self
+            .at_least_masks
+            .iter()
+            .map(|&(k, mask)| ((s.target_mask & mask).count_ones() as usize).min(k))
+            .sum();
+        req + grp
+    }
+
     /// Bitmask of target-relevant tags present on currently hit target mods.
     pub fn active_target_tags(&self, s: &CraftState) -> u8 {
         let mut mask = 0u8;

@@ -648,14 +648,8 @@ pub fn solve_late_refinement(
             pruned_dimensions.push(format!("{m:?} (inapplicable or unpriced)"));
         } else if threshold_v <= cfg.alpha * price {
             to_remove.push(m);
-            let scope = if is_lock {
-                "milestone V_coarse"
-            } else {
-                "V_coarse"
-            };
             pruned_dimensions.push(format!(
-                "{m:?} (price {price:.2}d × α={:.1} >= max {scope} {threshold_v:.2}d)",
-                cfg.alpha
+                "{m:?} (click cost {price:.2}d exceeds remaining craft value {threshold_v:.2}d)"
             ));
         }
     }

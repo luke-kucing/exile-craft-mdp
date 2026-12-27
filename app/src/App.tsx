@@ -43,6 +43,8 @@ export function App() {
 
   const [league, setLeague] = useState("Conquerors of Wraeclast");
   const [syncing, setSyncing] = useState(false);
+  const [syncToast, setSyncToast] = useState<string | null>(null);
+  const [priceVersion, setPriceVersion] = useState(0);
   const [showPrices, setShowPrices] = useState(false);
   const [overlayStatus, setOverlayStatus] = useState<OverlayStatus | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -91,6 +93,10 @@ export function App() {
         force: true,
       });
       setPrices(updated);
+      setPriceVersion((v) => v + 1);
+      const rateNote = updated.chaos_per_div ? `1d = ${updated.chaos_per_div.toFixed(1)}c` : "Updated";
+      setSyncToast(`Synced (${rateNote})`);
+      window.setTimeout(() => setSyncToast(null), 4000);
     } catch (e) {
       setBootError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -209,9 +215,14 @@ export function App() {
             </button>
           )}
 
-          <button className="btn btn-sm" disabled={syncing} onClick={handleSyncPrices}>
+          <button
+            className="btn btn-sm"
+            disabled={syncing}
+            onClick={handleSyncPrices}
+            style={syncToast ? { borderColor: "var(--good)", color: "var(--good)" } : undefined}
+          >
             <RefreshCw size={13} />
-            {syncing ? "Syncing..." : "Sync poe.ninja"}
+            {syncing ? "Syncing..." : syncToast ?? "Sync poe.ninja"}
           </button>
 
           {isTauriDesktop() && (
@@ -251,6 +262,7 @@ export function App() {
             presets={presets}
             bases={bases}
             prices={prices}
+            priceVersion={priceVersion}
             computeMode={computeMode}
             openRequest={plannerRequest}
             onSelectPreset={handleSelectPreset}
@@ -279,6 +291,7 @@ export function App() {
           <ProfitScannerTab
             presets={presets}
             prices={prices}
+            computeMode={computeMode}
             onOpenInPlanner={(presetId) => {
               setPlannerRequest({ presetId, nonce: Date.now() });
               setTab("planner");
@@ -297,6 +310,7 @@ export function App() {
           onUpdatePrice={async (k, v) => {
             const next = await api.updatePrice(k, v);
             setPrices(next);
+            setPriceVersion((ver) => ver + 1);
           }}
           onClose={() => setShowPrices(false)}
         />
