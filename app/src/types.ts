@@ -265,6 +265,7 @@ export interface SolveResponse {
   expected_steps?: number;
   side_analysis?: SideCompletionAnalysis | null;
   flip_opportunities: FlipOpportunityRow[];
+  pruned_methods?: string[];
 }
 
 export interface ConcreteMod {

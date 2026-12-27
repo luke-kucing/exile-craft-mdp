@@ -1331,9 +1331,15 @@ export function VisualPlannerTab({
                   {solution.solve_ms.toFixed(0)} ms
                 </div>
                 <div className="kpi-sub" title={solution.goal}>
-                  {spec.goal.all_of
-                    .map((t) => `${formatModGroup(t.group)} ≤T${t.tier_max}`)
-                    .join(" + ") || solution.goal}
+                  {solution.pruned_methods && solution.pruned_methods.length > 0 ? (
+                    <span style={{ color: "var(--crafted)" }}>
+                      Auto-pruned: {solution.pruned_methods.join(", ")}
+                    </span>
+                  ) : (
+                    spec.goal.all_of
+                      .map((t) => `${formatModGroup(t.group)} ≤T${t.tier_max}`)
+                      .join(" + ") || solution.goal
+                  )}
                 </div>
               </div>
             </div>

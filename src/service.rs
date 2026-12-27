@@ -259,6 +259,8 @@ pub struct SolveResponse {
     pub expected_steps: Option<f64>,
     pub side_analysis: Option<SideCompletionAnalysis>,
     pub flip_opportunities: Vec<FlipOpportunityRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pruned_methods: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1053,6 +1055,7 @@ impl CraftService {
             self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
         let prices = self.current_price_table();
         let pool = ModPool::build(&dataset, &spec)?;
+        let pruned_methods = prune_irrelevant_methods(&mut spec, &pool, &dataset);
         let unit = prices.unit.clone();
 
         let bases: Vec<BuyInBase> = if spec.buy_in_bases.is_empty() {
@@ -1228,6 +1231,7 @@ impl CraftService {
             expected_steps,
             side_analysis,
             flip_opportunities,
+            pruned_methods,
         })
     }
 
@@ -1241,6 +1245,7 @@ impl CraftService {
             self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
         let prices = self.current_price_table();
         let pool = ModPool::build(&dataset, &spec)?;
+        let _ = prune_irrelevant_methods(&mut spec, &pool, &dataset);
 
         let track_w =
             spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
@@ -1396,6 +1401,7 @@ impl CraftService {
                     let (_dir, dataset) =
                         self.resolve_dataset_for_spec(&spec, Some(&preset.repoe_dir))?;
                     let pool = ModPool::build(&dataset, &spec)?;
+                    let _ = prune_irrelevant_methods(&mut spec, &pool, &dataset);
                     let bases: Vec<BuyInBase> = if spec.buy_in_bases.is_empty() {
                         vec![BuyInBase {
                             name: format!("Clean {}", pool.base.name),
@@ -1590,6 +1596,7 @@ impl CraftService {
             self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
         let prices = self.current_price_table();
         let pool = ModPool::build(&dataset, &spec)?;
+        let _ = prune_irrelevant_methods(&mut spec, &pool, &dataset);
 
         let track_w =
             spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
@@ -1682,6 +1689,7 @@ impl CraftService {
             self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
         let prices = self.current_price_table();
         let pool = ModPool::build(&dataset, &spec)?;
+        let _ = prune_irrelevant_methods(&mut spec, &pool, &dataset);
 
         let track_w =
             spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
@@ -1925,6 +1933,7 @@ impl CraftService {
             self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
         let prices = self.current_price_table();
         let pool = ModPool::build(&dataset, &spec)?;
+        let _ = prune_irrelevant_methods(&mut spec, &pool, &dataset);
 
         let track_w =
             spec.game == GameMode::Poe2 && spec.has_method(CraftingMethod::ChaosWhittling);
@@ -3795,6 +3804,140 @@ fn compile_es_goal(
         ];
         Ok((clauses, base_es * 4.5, "Triple-T1 Energy Shield Prefixes".to_string()))
     }
+}
+
+/// Goal-aware state-space pruning: automatically disables crafting mechanics that are provably
+/// irrelevant or dominated for the current base & target mods (preventing 2x-9x state bloat!).
+fn prune_irrelevant_methods(
+    spec: &mut CraftSpec,
+    pool: &ModPool,
+    dataset: &RepoeDataset,
+) -> Vec<String> {
+    let mut pruned = Vec::new();
+    if spec.game != GameMode::Poe2 {
+        return pruned;
+    }
+
+    let target_groups: HashSet<&str> = pool
+        .goal
+        .targets
+        .iter()
+        .map(|t| t.group.as_str())
+        .collect();
+
+    // 1. Catalysing Exaltation is only legal on jewellery (Rings, Amulets, Belts).
+    let is_jewellery = matches!(pool.base.item_class.as_str(), "Ring" | "Amulet" | "Belt");
+    if spec.has_method(CraftingMethod::CatalysingExaltation) && !is_jewellery {
+        spec.enabled_methods
+            .retain(|m| *m != CraftingMethod::CatalysingExaltation);
+        pruned.push("Catalysing (non-jewellery)".to_string());
+    }
+
+    // 2. Lich Desecration Omens only help if at least one target has a Lich-specific Desecrated mod.
+    if spec.has_method(CraftingMethod::LichDesecrationOmens) {
+        let has_lich_target = pool.desecrated_families.iter().any(|fam| {
+            (target_groups.contains(fam.group.as_str())
+                || fam.groups.iter().any(|g| target_groups.contains(g.as_str())))
+                && fam.mods.iter().any(|m| {
+                    let lo = m.id.to_ascii_lowercase();
+                    lo.contains("amanamu") || lo.contains("kurgal") || lo.contains("ulaman")
+                })
+        });
+        if !has_lich_target {
+            spec.enabled_methods
+                .retain(|m| *m != CraftingMethod::LichDesecrationOmens);
+            pruned.push("Lich Omens (no Lich target)".to_string());
+        }
+    }
+
+    // 3. Resistance Flux only helps when targeting a SPECIFIC elemental resistance (not symmetric "Any K of Fire/Cold/Light").
+    if spec.has_method(CraftingMethod::ResistanceFlux) {
+        let has_specific_ele_res = spec.goal.all_of.iter().any(|c| {
+            matches!(
+                c.group.as_str(),
+                "FireResistance" | "ColdResistance" | "LightningResistance"
+            )
+        });
+        if !has_specific_ele_res {
+            spec.enabled_methods
+                .retain(|m| *m != CraftingMethod::ResistanceFlux);
+            pruned.push("Resistance Flux (no specific ele res)".to_string());
+        }
+    }
+
+    // 4. Bloodvial Reforge adds a 2x state bit (`has_bloodmark`); skip when the base has no Bloodforged mods
+    //    OR when no target is Bloodforged.
+    if spec.has_method(CraftingMethod::BloodvialReforge) {
+        let has_bf_target = pool.bloodforged_families.iter().any(|fam| {
+            target_groups.contains(fam.group.as_str())
+                || fam.groups.iter().any(|g| target_groups.contains(g.as_str()))
+        });
+        if pool.bloodforged_families.is_empty() || !has_bf_target {
+            spec.enabled_methods
+                .retain(|m| *m != CraftingMethod::BloodvialReforge);
+            pruned.push("Bloodvial (no Bloodforged target)".to_string());
+        }
+    }
+
+    // 5. Omen of Whittling (`track_whittling`) multiplies the state space by up to 9x (`lowP x lowS`).
+    //    When the lowest satisfying target has `required_level <= 42` (e.g. Rarity req 30, T2 Attack Speed req 30),
+    //    almost no junk mods sit below it so Whittling would target your own goal mod first!
+    if spec.has_method(CraftingMethod::ChaosWhittling) && pool.goal.whittle_threshold_ilvl <= 42 {
+        spec.enabled_methods
+            .retain(|m| *m != CraftingMethod::ChaosWhittling);
+        pruned.push(format!(
+            "Whittling (target req {} ≤ 42)",
+            pool.goal.whittle_threshold_ilvl
+        ));
+    }
+
+    // 6. Standard Forgemark caps at ilvl 64; prune if every target strictly requires > 64.
+    if spec.has_method(CraftingMethod::Forgemark)
+        && !pool.goal.targets.is_empty()
+        && pool
+            .goal
+            .targets
+            .iter()
+            .all(|t| t.lowest_satisfying_ilvl > 64)
+    {
+        spec.enabled_methods
+            .retain(|m| *m != CraftingMethod::Forgemark);
+        pruned.push("Std Forgemark (all targets > ilvl 64)".to_string());
+    }
+
+    // 7. Prune Essences that don't match this base item class or any goal target (except utility Essences).
+    if !spec.essences.is_empty() {
+        let before = spec.essences.len();
+        spec.essences.retain(|ename| {
+            let lo = ename.to_ascii_lowercase();
+            if lo.contains("abyss") || lo.contains("breach") {
+                return true;
+            }
+            let Some(ess) = dataset.essences.values().find(|e| e.name == *ename) else {
+                return false;
+            };
+            let Some(mid) = ess
+                .mods
+                .get(&pool.base.item_class)
+                .or_else(|| ess.mods.get("default"))
+            else {
+                return false;
+            };
+            let Some(mdef) = pool.all_mods.iter().find(|m| &m.id == mid) else {
+                return false;
+            };
+            target_groups.contains(mdef.primary_group.as_str())
+                || mdef.groups.iter().any(|g| target_groups.contains(g.as_str()))
+        });
+        if spec.essences.len() < before {
+            pruned.push(format!(
+                "{} off-target essence(s)",
+                before - spec.essences.len()
+            ));
+        }
+    }
+
+    pruned
 }
 
 fn default_methods_for_mode(mode: &str, is_tablet: bool) -> Vec<CraftingMethod> {
