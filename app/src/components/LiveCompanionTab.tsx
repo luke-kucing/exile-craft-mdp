@@ -190,7 +190,7 @@ interface Props {
   activePresetId: string;
   onSelectPreset: (id: string) => void;
   onOpenInPlanner: (presetId: string) => void;
-  customSpec?: { title: string; spec: CraftSpec; repoe_dir?: string } | null;
+  customSpec?: { title: string; spec: CraftSpec; repoe_dir?: string; nonce?: number } | null;
   prices: PriceSnapshot | null;
   clipboardWatch: boolean;
   onToggleClipboardWatch: (enabled: boolean) => void;

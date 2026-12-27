@@ -74,7 +74,7 @@ interface Props {
   presets: PresetSummary[];
   bases: BaseItemCatalogEntry[];
   prices: PriceSnapshot | null;
-  initialPresetId?: string;
+  openRequest?: { presetId: string; nonce: number } | null;
   onSelectPreset?: (id: string) => void;
   onSendToCompanion: (title: string, spec: CraftSpec, repoeDir?: string) => void;
 }
@@ -83,7 +83,7 @@ export function VisualPlannerTab({
   presets,
   bases,
   prices,
-  initialPresetId,
+  openRequest,
   onSelectPreset,
   onSendToCompanion,
 }: Props) {
@@ -106,13 +106,27 @@ export function VisualPlannerTab({
   const [showToml, setShowToml] = useState(false);
   const [tomlText, setTomlText] = useState("");
 
-  // Load initial preset when presets arrive or initialPresetId changes
+  // Load initial preset once when presets arrive
   useEffect(() => {
-    if (presets.length === 0) return;
+    if (presets.length === 0 || spec !== null) return;
     const chosen =
-      (initialPresetId && presets.find((p) => p.id === initialPresetId)) ||
+      (openRequest && presets.find((p) => p.id === openRequest.presetId)) ||
       presets.find((p) => p.id.includes("gloves_haunted")) ||
       presets[0];
+    if (chosen) {
+      setSelectedPresetId(chosen.id);
+      setSpec(structuredClone(chosen.spec));
+      setRepoeDir(chosen.repoe_dir);
+      setCraftTitle(chosen.title);
+      setBudget(chosen.spec.risk?.budget ? String(chosen.spec.risk.budget) : "20");
+      setMaxStates(chosen.spec.risk?.max_states ? String(Math.min(chosen.spec.risk.max_states, 10000)) : "8000");
+    }
+  }, [presets]);
+
+  // Only swap Planner's active spec when explicitly requested via "Full Plan / Edit" or "Open in Planner"
+  useEffect(() => {
+    if (!openRequest || presets.length === 0) return;
+    const chosen = presets.find((p) => p.id === openRequest.presetId);
     if (chosen) {
       setSelectedPresetId(chosen.id);
       setSpec(structuredClone(chosen.spec));
@@ -123,7 +137,7 @@ export function VisualPlannerTab({
       setSolution(null);
       setError(null);
     }
-  }, [presets, initialPresetId]);
+  }, [openRequest?.nonce]);
 
   // Reload RePoE mod pool whenever base_item or ilvl changes
   useEffect(() => {

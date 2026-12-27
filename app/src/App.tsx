@@ -28,11 +28,12 @@ export function App() {
   const [bases, setBases] = useState<BaseItemCatalogEntry[]>([]);
   const [prices, setPrices] = useState<PriceSnapshot | null>(null);
   const [activePresetId, setActivePresetId] = useState<string>("");
-  const [plannerPresetId, setPlannerPresetId] = useState<string | undefined>(undefined);
+  const [plannerRequest, setPlannerRequest] = useState<{ presetId: string; nonce: number } | null>(null);
   const [customSpec, setCustomSpec] = useState<{
     title: string;
     spec: CraftSpec;
     repoe_dir?: string;
+    nonce: number;
   } | null>(null);
 
   const [league, setLeague] = useState("Conquerors of Wraeclast");
@@ -172,13 +173,13 @@ export function App() {
       <main className="content">
         {bootError && <div className="err-box">{bootError}</div>}
 
-        {tab === "companion" && (
+        <div style={{ display: tab === "companion" ? "block" : "none" }}>
           <LiveCompanionTab
             presets={presets}
             activePresetId={activePresetId}
             onSelectPreset={handleSelectPreset}
             onOpenInPlanner={(presetId) => {
-              setPlannerPresetId(presetId);
+              setPlannerRequest({ presetId, nonce: Date.now() });
               setTab("planner");
             }}
             customSpec={customSpec}
@@ -186,32 +187,32 @@ export function App() {
             clipboardWatch={overlayStatus?.watching_clipboard ?? false}
             onToggleClipboardWatch={handleToggleClipboardWatch}
           />
-        )}
+        </div>
 
-        {tab === "planner" && (
+        <div style={{ display: tab === "planner" ? "block" : "none" }}>
           <VisualPlannerTab
             presets={presets}
             bases={bases}
             prices={prices}
-            initialPresetId={plannerPresetId ?? activePresetId}
+            openRequest={plannerRequest}
             onSelectPreset={handleSelectPreset}
             onSendToCompanion={(title, spec, repoeDir) => {
-              setCustomSpec({ title, spec, repoe_dir: repoeDir });
+              setCustomSpec({ title, spec, repoe_dir: repoeDir, nonce: Date.now() });
               setTab("companion");
             }}
           />
-        )}
+        </div>
 
-        {tab === "scanner" && (
+        <div style={{ display: tab === "scanner" ? "block" : "none" }}>
           <ProfitScannerTab
             presets={presets}
             prices={prices}
             onOpenInPlanner={(presetId) => {
-              setPlannerPresetId(presetId);
+              setPlannerRequest({ presetId, nonce: Date.now() });
               setTab("planner");
             }}
           />
-        )}
+        </div>
       </main>
 
       {showPrices && prices && (
