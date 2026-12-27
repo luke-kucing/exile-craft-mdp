@@ -19,25 +19,32 @@ import {
   FlaskConical,
   ExternalLink,
   Wand2,
+  Layers,
 } from "lucide-react";
 import { api, formatMulti, formatShort } from "../api/client";
+import { wasmSolveCraft } from "../api/wasmClient";
 import type {
   AffixSide,
   BaseItemCatalogEntry,
   BaseModsResponse,
+  BuyInBase,
   BuyInEntrySummary,
+  ComputeMode,
   CraftSpec,
   FlipOpportunityRow,
   PlaybookRow,
   PresetSummary,
   PriceSnapshot,
+  SavedCustomCraft,
   SolveResponse,
   SolverMode,
   StateModTag,
   TradeSearchResponse,
 } from "../types";
 import { formatModGroup } from "../utils/modFormat";
+import { BuyInEditorModal } from "./BuyInEditorModal";
 import { RiskChart } from "./RiskChart";
+import { SavedCraftsBar } from "./SavedCraftsBar";
 
 const POE2_METHODS: { id: string; label: string; group: string }[] = [
   { id: "transmute_augment", label: "Transmute / Aug", group: "Magic" },
@@ -172,6 +179,7 @@ interface Props {
   presets: PresetSummary[];
   bases: BaseItemCatalogEntry[];
   prices: PriceSnapshot | null;
+  computeMode?: ComputeMode;
   openRequest?: { presetId: string; nonce: number } | null;
   onSelectPreset?: (id: string) => void;
   onSendToCompanion: (title: string, spec: CraftSpec, repoeDir?: string) => void;
@@ -182,6 +190,7 @@ export function VisualPlannerTab({
   presets,
   bases,
   prices,
+  computeMode = "server",
   openRequest,
   onSelectPreset,
   onSendToCompanion,
@@ -217,6 +226,7 @@ export function VisualPlannerTab({
 
   const [showToml, setShowToml] = useState(false);
   const [tomlText, setTomlText] = useState("");
+  const [showBuyInEditor, setShowBuyInEditor] = useState(false);
 
   // Load initial preset once when presets arrive
   useEffect(() => {
@@ -502,7 +512,7 @@ export function VisualPlannerTab({
         try {
           const bNum = parseFloat(budget);
           const capNum = parseInt(maxStates, 10);
-          const resp = await api.solveCraft({
+          const solveParams = {
             spec: compiled.spec,
             repoe_dir: compiled.repoe_dir,
             budget: Number.isFinite(bNum) && bNum > 0 ? bNum : undefined,
@@ -510,7 +520,11 @@ export function VisualPlannerTab({
             include_analytics: true,
             max_states_override: Number.isFinite(capNum) && capNum >= 1000 ? capNum : undefined,
             solver_mode: solverMode,
-          });
+          };
+          const resp =
+            computeMode === "wasm"
+              ? await wasmSolveCraft({ ...solveParams, prices_override: prices?.prices })
+              : await api.solveCraft(solveParams);
           setSolution(resp);
           setTargetSellPrice((resp.optimal_total_ev * 1.25).toFixed(1));
         } finally {
@@ -548,21 +562,33 @@ export function VisualPlannerTab({
     });
   };
 
-  const runSolve = async (capOverride?: number) => {
+  const runSolve = async (
+    capOverride?: number,
+    specOverride?: CraftSpec,
+    repoeDirOverride?: string,
+    budgetOverride?: string,
+    maxStatesOverride?: string
+  ) => {
+    const activeSpec = specOverride ?? spec;
+    const activeRepoeDir = repoeDirOverride !== undefined ? repoeDirOverride : repoeDir;
     setSolving(true);
     setError(null);
     try {
-      const bNum = parseFloat(budget);
-      const capNum = capOverride ?? parseInt(maxStates, 10);
-      const resp = await api.solveCraft({
-        spec,
-        repoe_dir: repoeDir,
+      const bNum = parseFloat(budgetOverride ?? budget);
+      const capNum = capOverride ?? parseInt(maxStatesOverride ?? maxStates, 10);
+      const solveParams = {
+        spec: activeSpec,
+        repoe_dir: activeRepoeDir,
         budget: Number.isFinite(bNum) && bNum > 0 ? bNum : undefined,
         max_policy_rows: 24,
         include_analytics: true,
         max_states_override: Number.isFinite(capNum) && capNum >= 1000 ? capNum : undefined,
         solver_mode: solverMode,
-      });
+      };
+      const resp =
+        computeMode === "wasm"
+          ? await wasmSolveCraft({ ...solveParams, prices_override: prices?.prices })
+          : await api.solveCraft(solveParams);
       setSolution(resp);
       setTradeLinks({});
       setTargetSellPrice((prev) =>
@@ -580,6 +606,54 @@ export function VisualPlannerTab({
   const handleRaiseCapAndSolve = (newCap: number) => {
     setMaxStates(String(newCap));
     void runSolve(newCap);
+  };
+
+  const handleApplyBuyIns = (nextBuyIns: BuyInBase[]) => {
+    const nextSpec: CraftSpec = {
+      ...spec,
+      buy_in_bases: nextBuyIns,
+    };
+    setSpec(nextSpec);
+    setShowBuyInEditor(false);
+    setTradeLinks({});
+    const hasGoal =
+      nextSpec.goal.all_of.length > 0 ||
+      (nextSpec.goal.at_least_groups?.length ?? 0) > 0;
+    if (hasGoal) {
+      void runSolve(undefined, nextSpec);
+    }
+  };
+
+  const handleLoadSavedCraft = (craft: SavedCustomCraft) => {
+    const cloned = structuredClone(craft.spec);
+    const core = cloned.base_item.split("(")[0].trim();
+    const matchedBase =
+      bases.find((b) => b.name === cloned.base_item) ||
+      bases.find((b) => b.name === core);
+    const nextRepoeDir = matchedBase?.repoe_dir ?? repoeDir;
+    const nextBudget = cloned.risk?.budget ? String(cloned.risk.budget) : budget;
+    const nextMaxStates = cloned.risk?.max_states
+      ? String(Math.min(cloned.risk.max_states, 10000))
+      : maxStates;
+
+    setSelectedPresetId("");
+    setSpec(cloned);
+    setRepoeDir(nextRepoeDir);
+    setCraftTitle(craft.name);
+    setBudget(nextBudget);
+    setMaxStates(nextMaxStates);
+    setGoalNote(null);
+    setTradeLinks({});
+    setError(null);
+
+    const hasGoal =
+      cloned.goal.all_of.length > 0 ||
+      (cloned.goal.at_least_groups?.length ?? 0) > 0;
+    if (hasGoal) {
+      void runSolve(undefined, cloned, nextRepoeDir, nextBudget, nextMaxStates);
+    } else {
+      setSolution(null);
+    }
   };
 
   const openTradeForSnipe = async (key: string, f: FlipOpportunityRow, applyPriceCap: boolean) => {
@@ -772,6 +846,12 @@ export function VisualPlannerTab({
                 </option>
               ))}
             </select>
+
+            <SavedCraftsBar
+              spec={spec}
+              onLoadCraft={handleLoadSavedCraft}
+              onError={(msg) => setError(msg)}
+            />
 
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginTop: 2 }}>
               <div style={{ display: "flex", gap: 4 }}>
@@ -1015,6 +1095,68 @@ export function VisualPlannerTab({
               ))}
             </div>
           )}
+        </div>
+
+        {/* Buy-In Bases Quick Summary & Editor Trigger */}
+        <div className="card">
+          <div className="card-header" style={{ marginBottom: 8 }}>
+            <h3 className="card-title">
+              <Layers size={14} color="var(--gold)" /> Buy-In Bases ({spec.buy_in_bases.length})
+            </h3>
+            <button
+              className="btn btn-sm"
+              onClick={() => setShowBuyInEditor(true)}
+              title="Add, edit, or duplicate starting bases and pre-rolled/fractured mods"
+            >
+              <Layers size={12} /> Edit Buy-Ins ({spec.buy_in_bases.length})
+            </button>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            {spec.buy_in_bases.map((b, bIdx) => (
+              <div
+                key={`${b.name}-${bIdx}`}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  padding: "5px 8px",
+                  borderRadius: 7,
+                  background: "var(--bg-card)",
+                  border: "1px solid var(--border)",
+                  fontSize: 11.5,
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      color: "var(--text)",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                    title={b.name}
+                  >
+                    {b.name}
+                  </div>
+                  {b.initial_mods.length > 0 && (
+                    <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 1 }}>
+                      {b.initial_mods
+                        .map(
+                          (im) =>
+                            `${im.fractured ? "Frac " : ""}${formatModGroup(im.group)} T${im.tier_max}`
+                        )
+                        .join(" · ")}
+                    </div>
+                  )}
+                </div>
+                <span className="badge badge-tier num" style={{ flexShrink: 0 }}>
+                  {b.cost.toFixed(2)}d
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
 
         {/* RePoE Mod Pool Browser */}
@@ -1393,6 +1535,22 @@ export function VisualPlannerTab({
                   }}
                 >
                   <span>{solution.solve_ms.toFixed(0)} ms</span>
+                  {solution.compute_backend === "wasm" && (
+                    <span
+                      className="badge num"
+                      style={{
+                        fontSize: 10,
+                        padding: "1px 6px",
+                        fontWeight: 700,
+                        background: "rgba(52, 211, 153, 0.16)",
+                        borderColor: "rgba(52, 211, 153, 0.45)",
+                        color: "var(--good)",
+                      }}
+                      title="Solved 100% locally in your browser Web Worker via Rust WebAssembly (zero server compute)"
+                    >
+                      Client WASM
+                    </span>
+                  )}
                   {(() => {
                     const activeEntry: BuyInEntrySummary | undefined = solution.entries[0];
                     if (!activeEntry) return null;
@@ -1770,17 +1928,39 @@ export function VisualPlannerTab({
 
                               {(tradeLinks[`snipe-cap-${idx}`] || tradeLinks[`snipe-all-${idx}`]) && (() => {
                                 const tl = tradeLinks[`snipe-cap-${idx}`] ?? tradeLinks[`snipe-all-${idx}`];
+                                const tooltipParts = [
+                                  tl.mapped_filters.join(" · "),
+                                  tl.raw_lowest_price ? `Raw lowest: ${tl.raw_lowest_price}` : "",
+                                  tl.sample_prices?.length ? `Samples: ${tl.sample_prices.join(", ")}` : "",
+                                ].filter(Boolean);
                                 return (
-                                  <a
-                                    href={tl.url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="badge badge-desecrated num"
-                                    style={{ textDecoration: "none" }}
-                                    title={tl.mapped_filters.join(" · ")}
-                                  >
-                                    {tl.total} listed{tl.cheapest_price ? ` · min ${tl.cheapest_price}` : ""} ↗
-                                  </a>
+                                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 3 }}>
+                                    <a
+                                      href={tl.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="badge badge-desecrated num"
+                                      style={{ textDecoration: "none" }}
+                                      title={tooltipParts.join("\n")}
+                                    >
+                                      {tl.total} listed{tl.cheapest_price ? ` · min ${tl.cheapest_price}` : ""} ↗
+                                    </a>
+                                    {tl.price_fixer_warning && (
+                                      <span
+                                        className="badge"
+                                        style={{
+                                          background: "rgba(251, 191, 36, 0.14)",
+                                          borderColor: "rgba(251, 191, 36, 0.42)",
+                                          color: "var(--warn)",
+                                          fontSize: 10,
+                                          padding: "1px 6px",
+                                        }}
+                                        title={`${tl.price_fixer_warning}${tl.raw_lowest_price ? ` (raw lowball: ${tl.raw_lowest_price})` : ""}`}
+                                      >
+                                        ⚠ outlier skipped
+                                      </span>
+                                    )}
+                                  </div>
                                 );
                               })()}
                             </div>
@@ -1800,6 +1980,13 @@ export function VisualPlannerTab({
                         Direct EV comparison of every starting base configured in this craft profile.
                       </div>
                     </div>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => setShowBuyInEditor(true)}
+                      title="Open visual editor to modify buy-in costs, rarities, and fractured/pre-rolled mods"
+                    >
+                      <Layers size={12} /> Edit Buy-Ins ({spec.buy_in_bases.length})
+                    </button>
                   </div>
                   <table className="data-table">
                     <thead>
@@ -1833,21 +2020,44 @@ export function VisualPlannerTab({
                                 <ExternalLink size={10} />
                                 {tradeLoadingKey === `buyin-${i}` ? "..." : "Trade"}
                               </button>
-                              {tradeLinks[`buyin-${i}`] && (
-                                <a
-                                  href={tradeLinks[`buyin-${i}`].url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="badge badge-desecrated num"
-                                  style={{ textDecoration: "none", fontSize: 10.5 }}
-                                >
-                                  {tradeLinks[`buyin-${i}`].total} listed
-                                  {tradeLinks[`buyin-${i}`].cheapest_price
-                                    ? ` · ${tradeLinks[`buyin-${i}`].cheapest_price}`
-                                    : ""}{" "}
-                                  ↗
-                                </a>
-                              )}
+                              {tradeLinks[`buyin-${i}`] && (() => {
+                                const tl = tradeLinks[`buyin-${i}`];
+                                const tooltipParts = [
+                                  tl.mapped_filters.join(" · "),
+                                  tl.raw_lowest_price ? `Raw lowest: ${tl.raw_lowest_price}` : "",
+                                  tl.sample_prices?.length ? `Samples: ${tl.sample_prices.join(", ")}` : "",
+                                ].filter(Boolean);
+                                return (
+                                  <>
+                                    <a
+                                      href={tl.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="badge badge-desecrated num"
+                                      style={{ textDecoration: "none", fontSize: 10.5 }}
+                                      title={tooltipParts.join("\n")}
+                                    >
+                                      {tl.total} listed
+                                      {tl.cheapest_price ? ` · ${tl.cheapest_price}` : ""} ↗
+                                    </a>
+                                    {tl.price_fixer_warning && (
+                                      <span
+                                        className="badge"
+                                        style={{
+                                          background: "rgba(251, 191, 36, 0.14)",
+                                          borderColor: "rgba(251, 191, 36, 0.42)",
+                                          color: "var(--warn)",
+                                          fontSize: 10,
+                                          padding: "1px 6px",
+                                        }}
+                                        title={`${tl.price_fixer_warning}${tl.raw_lowest_price ? ` (raw lowball: ${tl.raw_lowest_price})` : ""}`}
+                                      >
+                                        ⚠ outlier skipped
+                                      </span>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </div>
                           </td>
                           <td className="num">{e.buy_cost.toFixed(2)}d</td>
@@ -1940,6 +2150,14 @@ export function VisualPlannerTab({
           </>
         )}
       </div>
+      <BuyInEditorModal
+        open={showBuyInEditor}
+        onClose={() => setShowBuyInEditor(false)}
+        spec={spec}
+        baseMods={baseMods}
+        prices={prices}
+        onApplyAndSolve={handleApplyBuyIns}
+      />
     </div>
   );
 }

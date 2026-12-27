@@ -1,3 +1,4 @@
+#[cfg(feature = "native")]
 use rayon::prelude::*;
 
 use crate::solver::graph::{IndexedAction, IndexedTransition, MdpGraph};
@@ -338,34 +339,37 @@ pub fn solve_budget_survival(
         let cur_row = k * n;
         let prev_row = (k - 1) * n;
 
-        // Pass 0 (parallel): best strictly-lower-bucket action per state, warm-started from row k-1.
-        let lower_best: Vec<(f64, f64, Option<usize>)> = (0..n)
-            .into_par_iter()
-            .map(|s| {
-                if graph.is_goal[s] {
-                    return (1.0, 0.0, None);
-                }
-                let mut best_p = dp[prev_row + s];
-                let mut best_c = tie_cost[prev_row + s];
-                let mut best_ai = pol[prev_row + s];
+        // Pass 0 (parallel on native, sequential on wasm): best strictly-lower-bucket action per state, warm-started from row k-1.
+        let eval_lower = |s: usize| {
+            if graph.is_goal[s] {
+                return (1.0, 0.0, None);
+            }
+            let mut best_p = dp[prev_row + s];
+            let mut best_c = tie_cost[prev_row + s];
+            let mut best_ai = pol[prev_row + s];
 
-                for &ai in &expensive_actions[s] {
-                    let act = &graph.actions[s][ai];
-                    let rem_f = (k as f64) - (act.cost / step);
-                    if rem_f < -1e-12 {
-                        continue;
-                    }
-                    let (prob, exp_c) =
-                        eval_budget_action(act, &dp, &tie_cost, n, rem_f.max(0.0), budget);
-                    if prob > best_p + 1e-6 || ((prob - best_p).abs() <= 1e-6 && exp_c < best_c) {
-                        best_p = prob;
-                        best_c = exp_c;
-                        best_ai = Some(ai);
-                    }
+            for &ai in &expensive_actions[s] {
+                let act = &graph.actions[s][ai];
+                let rem_f = (k as f64) - (act.cost / step);
+                if rem_f < -1e-12 {
+                    continue;
                 }
-                (best_p, best_c, best_ai)
-            })
-            .collect();
+                let (prob, exp_c) =
+                    eval_budget_action(act, &dp, &tie_cost, n, rem_f.max(0.0), budget);
+                if prob > best_p + 1e-6 || ((prob - best_p).abs() <= 1e-6 && exp_c < best_c) {
+                    best_p = prob;
+                    best_c = exp_c;
+                    best_ai = Some(ai);
+                }
+            }
+            (best_p, best_c, best_ai)
+        };
+
+        #[cfg(feature = "native")]
+        let lower_best: Vec<(f64, f64, Option<usize>)> =
+            (0..n).into_par_iter().map(eval_lower).collect();
+        #[cfg(not(feature = "native"))]
+        let lower_best: Vec<(f64, f64, Option<usize>)> = (0..n).map(eval_lower).collect();
 
         for s in 0..n {
             if !graph.is_goal[s] {

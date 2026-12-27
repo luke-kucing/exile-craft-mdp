@@ -7,10 +7,13 @@ import {
   Layers,
   Coins,
   FlaskConical,
+  Cpu,
 } from "lucide-react";
 import { api, isTauriDesktop } from "./api/client";
+import { isWasmComputeEnabled, setWasmComputeEnabled, wasmWarmup } from "./api/wasmClient";
 import type {
   BaseItemCatalogEntry,
+  ComputeMode,
   CraftSpec,
   OverlayStatus,
   PresetSummary,
@@ -43,6 +46,17 @@ export function App() {
   const [showPrices, setShowPrices] = useState(false);
   const [overlayStatus, setOverlayStatus] = useState<OverlayStatus | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [computeMode, setComputeMode] = useState<ComputeMode>(() =>
+    isWasmComputeEnabled() ? "wasm" : "server"
+  );
+
+  const handleComputeModeChange = (mode: ComputeMode) => {
+    setComputeMode(mode);
+    setWasmComputeEnabled(mode === "wasm");
+    if (mode === "wasm") {
+      void wasmWarmup();
+    }
+  };
 
   useEffect(() => {
     Promise.all([api.getPresets(), api.getBases(), api.getPrices(), api.getOverlayStatus()])
@@ -139,6 +153,41 @@ export function App() {
         </nav>
 
         <div className="rate-bar">
+          <div
+            className="rate-pill"
+            style={{ gap: 4, padding: "3px 6px" }}
+            title="Choose where MDP crafting solves execute: Local Server (multi-threaded) or Client WASM Web Worker (zero server load)"
+          >
+            <Cpu size={13} color={computeMode === "wasm" ? "var(--good)" : "var(--muted)"} />
+            <span style={{ fontSize: 11, color: "var(--muted)", marginRight: 2 }}>Compute:</span>
+            <button
+              type="button"
+              className={`chip ${computeMode === "server" ? "on" : ""}`}
+              style={{ padding: "2px 7px", fontSize: 11 }}
+              onClick={() => handleComputeModeChange("server")}
+            >
+              Server
+            </button>
+            <button
+              type="button"
+              className={`chip ${computeMode === "wasm" ? "on" : ""}`}
+              style={{
+                padding: "2px 7px",
+                fontSize: 11,
+                ...(computeMode === "wasm"
+                  ? {
+                      borderColor: "rgba(52, 211, 153, 0.5)",
+                      background: "rgba(52, 211, 153, 0.16)",
+                      color: "var(--good)",
+                    }
+                  : {}),
+              }}
+              onClick={() => handleComputeModeChange("wasm")}
+            >
+              WASM
+            </button>
+          </div>
+
           {prices && (
             <button
               className="rate-pill"
@@ -202,6 +251,7 @@ export function App() {
             presets={presets}
             bases={bases}
             prices={prices}
+            computeMode={computeMode}
             openRequest={plannerRequest}
             onSelectPreset={handleSelectPreset}
             onSendToCompanion={(title, spec, repoeDir) => {

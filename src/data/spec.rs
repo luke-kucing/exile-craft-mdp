@@ -151,8 +151,15 @@ pub struct RiskSpec {
     /// Optional safety cap on MDP graph states (prevents runaway state explosion in GUIs/CLIs).
     #[serde(default)]
     pub max_states: Option<usize>,
+    /// For PoE2 Precursor Tablets, enable 3-to-1 Reforging Bench recycling of bricked Rare tablets
+    /// (3 bricked tablets -> 1 fresh Normal tablet, reducing effective Rare reset cost by 1/3).
+    #[serde(default = "default_true")]
+    pub tablet_3_to_1_recycle: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
 fn default_budget_buckets() -> usize {
     100
 }
@@ -179,6 +186,7 @@ impl Default for RiskSpec {
             weight_sensitivity_pct: default_sensitivity_pct(),
             weight_sensitivity_trials: default_sensitivity_trials(),
             max_states: None,
+            tablet_3_to_1_recycle: true,
         }
     }
 }

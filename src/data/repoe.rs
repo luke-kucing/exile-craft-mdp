@@ -199,12 +199,17 @@ fn default_unit() -> String {
 }
 
 impl PriceTable {
+    pub fn from_json_str(json: &str) -> Result<Self> {
+        let table: PriceTable =
+            serde_json::from_str(json).context("failed to parse price table JSON")?;
+        Ok(table)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("failed to read price table at {}", path.display()))?;
-        let table: PriceTable = serde_json::from_str(&text)
-            .with_context(|| format!("failed to parse price table JSON at {}", path.display()))?;
-        Ok(table)
+        Self::from_json_str(&text)
+            .with_context(|| format!("failed to parse price table JSON at {}", path.display()))
     }
 
     pub fn get(&self, key: &str) -> Result<f64> {
@@ -307,18 +312,19 @@ pub struct RepoeDataset {
 }
 
 impl RepoeDataset {
-    /// Load RePoE JSON files from a directory (`base_items.json`, `mods.json`, optional `essences.json`)
-    /// and an optional community weight overlay (`poe2_weights.json` or explicit path).
-    pub fn load(repoe_dir: &Path, weight_overlay_path: Option<&Path>) -> Result<Self> {
-        let base_items_path = repoe_dir.join("base_items.json");
-        let mods_path = repoe_dir.join("mods.json");
-        let essences_path = repoe_dir.join("essences.json");
-
-        let raw_bases: HashMap<String, RawBaseItem> = serde_json::from_str(
-            &fs::read_to_string(&base_items_path)
-                .with_context(|| format!("failed to read {}", base_items_path.display()))?,
-        )
-        .with_context(|| format!("failed to parse {}", base_items_path.display()))?;
+    /// Build a `RepoeDataset` directly from in-memory JSON strings (shared by both native disk
+    /// loading and client-side WASM hydration). Preserves exact PoE2 1.0 Bloodforged normalization,
+    /// overlay merging with native Bloodforged deduplication, and community weight overlays.
+    pub fn load_from_json_strs(
+        base_items_json: &str,
+        mods_json: &str,
+        essences_json: Option<&str>,
+        overlay_mods_json: Option<&str>,
+        overlay_essences_json: Option<&str>,
+        weights_json: Option<&str>,
+    ) -> Result<Self> {
+        let raw_bases: HashMap<String, RawBaseItem> =
+            serde_json::from_str(base_items_json).context("failed to parse base_items JSON")?;
 
         let mut base_items = HashMap::with_capacity(raw_bases.len());
         for (id, raw) in raw_bases {
@@ -340,20 +346,14 @@ impl RepoeDataset {
             );
         }
 
-        let mut raw_mods: HashMap<String, RawMod> = serde_json::from_str(
-            &fs::read_to_string(&mods_path)
-                .with_context(|| format!("failed to read {}", mods_path.display()))?,
-        )
-        .with_context(|| format!("failed to parse {}", mods_path.display()))?;
+        let mut raw_mods: HashMap<String, RawMod> =
+            serde_json::from_str(mods_json).context("failed to parse mods JSON")?;
 
-        let mut essences: HashMap<String, RawEssence> = if essences_path.exists() {
-            serde_json::from_str(
-                &fs::read_to_string(&essences_path)
-                    .with_context(|| format!("failed to read {}", essences_path.display()))?,
-            )
-            .with_context(|| format!("failed to parse {}", essences_path.display()))?
-        } else {
-            HashMap::new()
+        let mut essences: HashMap<String, RawEssence> = match essences_json {
+            Some(txt) if !txt.trim().is_empty() => {
+                serde_json::from_str(txt).context("failed to parse essences JSON")?
+            }
+            _ => HashMap::new(),
         };
 
         // Normalize PoE2 1.0.0 `domain == "conquerors"` / `"bloodforged"` mods so `is_bloodforged`
@@ -365,7 +365,7 @@ impl RepoeDataset {
         }
 
         // When loading a large upstream RePoE dataset that lacks 1.0.0 Essences or Bloodforged pools
-        // (e.g. `data/live/repoe`), automatically merge our curated PoE2 1.0.0 overlays if present!
+        // (e.g. `data/live/repoe`), automatically merge curated PoE2 1.0.0 overlays if provided!
         // Never inject synthetic `Bloodforged*Overlay` placeholders when the dataset already provides
         // the real PoE2 1.0.0 `domain == "conquerors"` / `"bloodforged"` pool (prevents duplicate
         // Haunted / Crit Cull / Impale entries and weight-scale distortion).
@@ -373,81 +373,35 @@ impl RepoeDataset {
             .values()
             .any(|m| m.is_bloodforged || m.domain == "bloodforged" || m.domain == "conquerors");
         if raw_mods.len() > 500 && (essences.is_empty() || !has_native_bloodforged) {
-            let overlay_roots = [
-                repoe_dir.to_path_buf(),
-                repoe_dir.join("../overlays"),
-                repoe_dir.join("../../data/overlays"),
-                std::path::PathBuf::from("data/overlays"),
-            ];
-            for root in &overlay_roots {
-                let ov_mods_path = root.join("poe2_1_0_overlay_mods.json");
-                let ov_ess_path = root.join("poe2_1_0_overlay_essences.json");
-                if ov_mods_path.exists() {
-                    if let Ok(txt) = fs::read_to_string(&ov_mods_path)
-                        && let Ok(ov_mods) = serde_json::from_str::<HashMap<String, RawMod>>(&txt)
+            if let Some(txt) = overlay_mods_json
+                && let Ok(ov_mods) = serde_json::from_str::<HashMap<String, RawMod>>(txt)
+            {
+                for (k, v) in ov_mods {
+                    if has_native_bloodforged
+                        && (v.is_bloodforged || v.domain == "bloodforged")
                     {
-                        for (k, v) in ov_mods {
-                            if has_native_bloodforged
-                                && (v.is_bloodforged || v.domain == "bloodforged")
-                            {
-                                continue;
-                            }
-                            raw_mods.entry(k).or_insert(v);
-                        }
+                        continue;
                     }
-                    if essences.is_empty()
-                        && ov_ess_path.exists()
-                        && let Ok(txt) = fs::read_to_string(&ov_ess_path)
-                        && let Ok(ov_ess) =
-                            serde_json::from_str::<HashMap<String, RawEssence>>(&txt)
-                    {
-                        for (k, v) in ov_ess {
-                            essences.entry(k).or_insert(v);
-                        }
-                    }
-                    break;
+                    raw_mods.entry(k).or_insert(v);
+                }
+            }
+            if essences.is_empty()
+                && let Some(txt) = overlay_essences_json
+                && let Ok(ov_ess) = serde_json::from_str::<HashMap<String, RawEssence>>(txt)
+            {
+                for (k, v) in ov_ess {
+                    essences.entry(k).or_insert(v);
                 }
             }
         }
 
-        let weight_overlay = if let Some(path) = weight_overlay_path {
-            let text = fs::read_to_string(path)
-                .with_context(|| format!("failed to read weight overlay {}", path.display()))?;
-            let overlay: WeightOverlay = serde_json::from_str(&text)
-                .with_context(|| format!("failed to parse weight overlay {}", path.display()))?;
-            Some(overlay)
-        } else {
-            // Auto-load real PoE2 1.0.0 community weights (`data/overlays/poe2_1_0_weights.json`)
-            // when loading an upstream PoE2 RePoE dataset whose `domain == "item"` weights are
-            // uniform placeholders (`weight <= 1`).
-            let has_placeholder_weights = raw_mods.len() > 500
-                && !raw_mods
-                    .values()
-                    .filter(|m| m.domain == "item")
-                    .flat_map(|m| m.spawn_weights.iter())
-                    .any(|sw| sw.weight > 1);
-            if has_placeholder_weights {
-                let overlay_roots = [
-                    repoe_dir.to_path_buf(),
-                    repoe_dir.join("../overlays"),
-                    repoe_dir.join("../../data/overlays"),
-                    std::path::PathBuf::from("data/overlays"),
-                ];
-                let mut found = None;
-                for root in &overlay_roots {
-                    let wp = root.join("poe2_1_0_weights.json");
-                    if wp.exists()
-                        && let Ok(txt) = fs::read_to_string(&wp)
-                        && let Ok(ov) = serde_json::from_str::<WeightOverlay>(&txt)
-                    {
-                        found = Some(ov);
-                        break;
-                    }
-                }
-                found
-            } else {
-                None
+        let weight_overlay = match weights_json {
+            Some(txt) if !txt.trim().is_empty() => {
+                let overlay: WeightOverlay =
+                    serde_json::from_str(txt).context("failed to parse weight overlay JSON")?;
+                Some(overlay)
             }
+            _ => None,
         };
 
         Ok(Self {
@@ -456,6 +410,91 @@ impl RepoeDataset {
             essences,
             weight_overlay,
         })
+    }
+
+    /// Returns true if an upstream PoE2 RePoE dataset uses uniform placeholder weights (`<= 1`).
+    pub fn has_placeholder_weights(&self) -> bool {
+        self.raw_mods.len() > 500
+            && !self
+                .raw_mods
+                .values()
+                .filter(|m| m.domain == "item")
+                .flat_map(|m| m.spawn_weights.iter())
+                .any(|sw| sw.weight > 1)
+    }
+
+    /// Load RePoE JSON files from a directory (`base_items.json`, `mods.json`, optional `essences.json`)
+    /// and an optional community weight overlay (`poe2_weights.json` or explicit path).
+    pub fn load(repoe_dir: &Path, weight_overlay_path: Option<&Path>) -> Result<Self> {
+        let base_items_path = repoe_dir.join("base_items.json");
+        let mods_path = repoe_dir.join("mods.json");
+        let essences_path = repoe_dir.join("essences.json");
+
+        let base_items_txt = fs::read_to_string(&base_items_path)
+            .with_context(|| format!("failed to read {}", base_items_path.display()))?;
+        let mods_txt = fs::read_to_string(&mods_path)
+            .with_context(|| format!("failed to read {}", mods_path.display()))?;
+        let essences_txt = if essences_path.exists() {
+            Some(
+                fs::read_to_string(&essences_path)
+                    .with_context(|| format!("failed to read {}", essences_path.display()))?,
+            )
+        } else {
+            None
+        };
+
+        let overlay_roots = [
+            repoe_dir.to_path_buf(),
+            repoe_dir.join("../overlays"),
+            repoe_dir.join("../../data/overlays"),
+            std::path::PathBuf::from("data/overlays"),
+        ];
+        let mut overlay_mods_txt = None;
+        let mut overlay_essences_txt = None;
+        for root in &overlay_roots {
+            let ov_mods_path = root.join("poe2_1_0_overlay_mods.json");
+            let ov_ess_path = root.join("poe2_1_0_overlay_essences.json");
+            if ov_mods_path.exists() {
+                overlay_mods_txt = fs::read_to_string(&ov_mods_path).ok();
+                if ov_ess_path.exists() {
+                    overlay_essences_txt = fs::read_to_string(&ov_ess_path).ok();
+                }
+                break;
+            }
+        }
+
+        let explicit_weights_txt = if let Some(path) = weight_overlay_path {
+            Some(
+                fs::read_to_string(path)
+                    .with_context(|| format!("failed to read weight overlay {}", path.display()))?,
+            )
+        } else {
+            None
+        };
+
+        let mut ds = Self::load_from_json_strs(
+            &base_items_txt,
+            &mods_txt,
+            essences_txt.as_deref(),
+            overlay_mods_txt.as_deref(),
+            overlay_essences_txt.as_deref(),
+            explicit_weights_txt.as_deref(),
+        )?;
+
+        if weight_overlay_path.is_none() && ds.has_placeholder_weights() {
+            for root in &overlay_roots {
+                let wp = root.join("poe2_1_0_weights.json");
+                if wp.exists()
+                    && let Ok(txt) = fs::read_to_string(&wp)
+                    && let Ok(ov) = serde_json::from_str::<WeightOverlay>(&txt)
+                {
+                    ds.weight_overlay = Some(ov);
+                    break;
+                }
+            }
+        }
+
+        Ok(ds)
     }
 
     /// Look up a base item by exact ID (e.g. `Metadata/Items/Rings/BreachRing`) or exact display name (case-insensitive).

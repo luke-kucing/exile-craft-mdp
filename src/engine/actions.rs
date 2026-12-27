@@ -882,6 +882,32 @@ impl ActionEngine {
         warnings
     }
 
+    /// Construct the reset / restart-from-base action for `state`.
+    /// For PoE2 Precursor Tablets restarting to a Normal base, bricked Rare tablets can be
+    /// 3-to-1 recycled at the Reforging Bench into 1 fresh Normal tablet of the same type,
+    /// reducing the amortized reset cost to `2/3` of the Normal tablet price.
+    fn restart_action(&self, pool: &ModPool, state: CraftState) -> CraftAction {
+        if pool.is_tablet
+            && self.spec.risk.tablet_3_to_1_recycle
+            && state.rarity == ItemRarity::Rare
+            && self.restart_state.rarity == ItemRarity::Normal
+        {
+            CraftAction {
+                name: "3-to-1 Reforge Recycle (Restart Base)".to_string(),
+                cost: (self.restart_cost * (2.0 / 3.0)).max(1e-6),
+                kind: TransitionKind::Standard(vec![(self.restart_state, 1.0)]),
+                is_reset: true,
+            }
+        } else {
+            CraftAction {
+                name: "Abandon & Buy Fresh Base".to_string(),
+                cost: self.restart_cost.max(1e-6),
+                kind: TransitionKind::Standard(vec![(self.restart_state, 1.0)]),
+                is_reset: true,
+            }
+        }
+    }
+
     /// Generate all legal actions and exact transitions from `state`.
     pub fn actions_from(&self, pool: &ModPool, state: CraftState) -> Vec<CraftAction> {
         if pool.goal.is_goal(&state) {
@@ -894,12 +920,7 @@ impl ActionEngine {
             let mut actions = Vec::new();
             if self.spec.has_method(CraftingMethod::RestartFromBase) && state != self.restart_state
             {
-                actions.push(CraftAction {
-                    name: "Abandon & Buy Fresh Base".to_string(),
-                    cost: self.restart_cost.max(1e-6),
-                    kind: TransitionKind::Standard(vec![(self.restart_state, 1.0)]),
-                    is_reset: true,
-                });
+                actions.push(self.restart_action(pool, state));
             }
             return actions;
         }
@@ -924,12 +945,7 @@ impl ActionEngine {
 
         // Mandatory Reset / Buy Fresh Base Edge
         if self.spec.has_method(CraftingMethod::RestartFromBase) && state != self.restart_state {
-            actions.push(CraftAction {
-                name: "Abandon & Buy Fresh Base".to_string(),
-                cost: self.restart_cost.max(1e-6),
-                kind: TransitionKind::Standard(vec![(self.restart_state, 1.0)]),
-                is_reset: true,
-            });
+            actions.push(self.restart_action(pool, state));
         }
 
         actions

@@ -490,12 +490,29 @@ pub struct TradeSearchRequest {
     pub max_price_div: Option<f64>,
     #[serde(default = "default_true")]
     pub instant_buyout_only: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub uncorrupted_only: bool,
     #[serde(default)]
     pub spec: Option<CraftSpec>,
     #[serde(default)]
     pub repoe_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TradeListingSample {
+    pub amount: f64,
+    pub currency: String,
+    pub corrupted: bool,
+    pub uses_remaining: Option<u32>,
+    pub max_uses: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RobustTradeFloor {
+    pub robust_floor: Option<String>,
+    pub raw_lowest: Option<String>,
+    pub sample_prices: Vec<String>,
+    pub price_fixer_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -504,8 +521,27 @@ pub struct TradeSearchResponse {
     pub query_id: String,
     pub total: usize,
     pub cheapest_price: Option<String>,
+    pub raw_lowest_price: Option<String>,
+    pub price_fixer_warning: Option<String>,
+    pub sample_prices: Vec<String>,
     pub league: String,
     pub mapped_filters: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WasmDatasetBundle {
+    pub repoe_dir: String,
+    pub base_items_json: String,
+    pub mods_json: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub essences_json: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay_mods_json: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay_essences_json: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weights_json: Option<String>,
+    pub prices_json: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -923,6 +959,75 @@ impl CraftService {
             .unwrap()
             .insert(abs, Arc::clone(&loaded));
         Ok(loaded)
+    }
+
+    /// Bundle raw RePoE JSON files + PoE2 1.0 overlays + live prices in one payload so the
+    /// browser Web Worker can hydrate the client-side WASM solver in a single HTTP request.
+    pub fn wasm_dataset_bundle(&self, requested_dir: Option<&str>) -> Result<WasmDatasetBundle> {
+        let available = self.repoe_dirs();
+        let chosen = if let Some(req_dir) = requested_dir.filter(|s| !s.trim().is_empty()) {
+            let norm = req_dir.trim().replace('\\', "/");
+            available
+                .iter()
+                .find(|p| self.rel_path(p) == norm)
+                .cloned()
+                .ok_or_else(|| anyhow!("unknown repoe_dir '{norm}'"))?
+        } else {
+            let live_dir = self.root_dir.join("data/live/repoe");
+            if live_dir.is_dir()
+                && live_dir.join("base_items.json").exists()
+                && live_dir.join("mods.json").exists()
+            {
+                live_dir
+            } else {
+                available
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| anyhow!("no RePoE dataset found under data/"))?
+            }
+        };
+
+        let base_items_json = fs::read_to_string(chosen.join("base_items.json"))
+            .with_context(|| format!("failed to read {}/base_items.json", chosen.display()))?;
+        let mods_json = fs::read_to_string(chosen.join("mods.json"))
+            .with_context(|| format!("failed to read {}/mods.json", chosen.display()))?;
+        let essences_path = chosen.join("essences.json");
+        let essences_json = if essences_path.exists() {
+            Some(
+                fs::read_to_string(&essences_path)
+                    .with_context(|| format!("failed to read {}", essences_path.display()))?,
+            )
+        } else {
+            None
+        };
+
+        let overlays_dir = self.root_dir.join("data/overlays");
+        let overlay_mods_json = fs::read_to_string(overlays_dir.join("poe2_1_0_overlay_mods.json")).ok();
+        let overlay_essences_json =
+            fs::read_to_string(overlays_dir.join("poe2_1_0_overlay_essences.json")).ok();
+
+        // Include community weight overlay only when this dataset has placeholder weights.
+        let ds = self.load_dataset(&chosen)?;
+        let weights_json = if ds.has_placeholder_weights() {
+            fs::read_to_string(overlays_dir.join("poe2_1_0_weights.json")).ok()
+        } else {
+            None
+        };
+
+        let prices = self.current_price_table();
+        let prices_json =
+            serde_json::to_string(&prices).context("failed to serialize live prices")?;
+
+        Ok(WasmDatasetBundle {
+            repoe_dir: self.rel_path(&chosen),
+            base_items_json,
+            mods_json,
+            essences_json,
+            overlay_mods_json,
+            overlay_essences_json,
+            weights_json,
+            prices_json,
+        })
     }
 
     /// Resolve the right RePoE directory for a given base item name (or explicit `repoe_dir`).
@@ -2555,6 +2660,7 @@ impl CraftService {
                 weight_sensitivity_pct: 15.0,
                 weight_sensitivity_trials: 0,
                 max_states: Some(10_000),
+                tablet_3_to_1_recycle: true,
             },
         };
 
@@ -2781,16 +2887,30 @@ impl CraftService {
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as usize;
 
-        // Optionally fetch the #1 cheapest listing price if at least 1 listing exists
-        let mut cheapest_price = None;
-        if let Some(first_id) = resp_json
+        // Fetch up to 10 cheapest listings in a single request to filter corrupted/depleted
+        // Precursor Tablets and price-fixer lowballs for a realistic buyable Trade2 floor.
+        let is_tablet = clean_base.to_ascii_lowercase().contains("tablet")
+            || req.base_item.to_ascii_lowercase().contains("tablet");
+        let (c_per_d_opt, ex_per_d_opt) = prices.inferred_rates();
+        let chaos_per_div = c_per_d_opt.unwrap_or(35.0);
+        let ex_per_div = ex_per_d_opt.unwrap_or(150.0);
+
+        let mut samples: Vec<TradeListingSample> = Vec::new();
+        let ids: Vec<&str> = resp_json
             .get("result")
             .and_then(|r| r.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|v| v.as_str())
-        {
+            .map(|arr| {
+                arr.iter()
+                    .take(10)
+                    .filter_map(|v| v.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if !ids.is_empty() {
+            let joined_ids = ids.join(",");
             let fetch_url = format!(
-                "https://www.pathofexile.com/api/trade2/fetch/{first_id}?query={qid}&realm=poe2"
+                "https://www.pathofexile.com/api/trade2/fetch/{joined_ids}?query={qid}&realm=poe2"
             );
             if let Ok(fout) = Command::new("curl")
                 .args([
@@ -2808,28 +2928,34 @@ impl CraftService {
             {
                 if fout.status.success() {
                     if let Ok(fj) = serde_json::from_slice::<serde_json::Value>(&fout.stdout) {
-                        if let Some(pr) = fj
-                            .get("result")
-                            .and_then(|r| r.as_array())
-                            .and_then(|a| a.first())
-                            .and_then(|x| x.get("listing"))
-                            .and_then(|l| l.get("price"))
-                        {
-                            let amt = pr.get("amount").and_then(|a| a.as_f64());
-                            let cur = pr.get("currency").and_then(|c| c.as_str());
-                            if let (Some(a), Some(c)) = (amt, cur) {
-                                let short_c = match c {
-                                    "divine" => "d",
-                                    "chaos" => "c",
-                                    "exalted" => "ex",
-                                    "mirror" => " mirror",
-                                    other => other,
+                        if let Some(entries) = fj.get("result").and_then(|r| r.as_array()) {
+                            for entry in entries {
+                                let Some(pr) = entry.get("listing").and_then(|l| l.get("price")) else {
+                                    continue;
                                 };
-                                cheapest_price = if (a - a.round()).abs() < 1e-6 {
-                                    Some(format!("{}{}", a.round() as i64, short_c))
+                                let (Some(amt), Some(cur)) = (
+                                    pr.get("amount").and_then(|a| a.as_f64()),
+                                    pr.get("currency").and_then(|c| c.as_str()),
+                                ) else {
+                                    continue;
+                                };
+                                let item = entry.get("item");
+                                let corrupted = item
+                                    .and_then(|it| it.get("corrupted"))
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                let (uses_remaining, max_uses) = if is_tablet {
+                                    extract_tablet_uses(item)
                                 } else {
-                                    Some(format!("{a:.1}{short_c}"))
+                                    (None, None)
                                 };
+                                samples.push(TradeListingSample {
+                                    amount: amt,
+                                    currency: cur.to_string(),
+                                    corrupted,
+                                    uses_remaining,
+                                    max_uses,
+                                });
                             }
                         }
                     }
@@ -2837,12 +2963,16 @@ impl CraftService {
             }
         }
 
+        let robust = compute_robust_trade_floor(&samples, chaos_per_div, ex_per_div, is_tablet);
         let url = format!("https://www.pathofexile.com/trade2/search/poe2/{encoded_league}/{qid}");
         Ok(TradeSearchResponse {
             url,
             query_id: qid,
             total,
-            cheapest_price,
+            cheapest_price: robust.robust_floor,
+            raw_lowest_price: robust.raw_lowest,
+            price_fixer_warning: robust.price_fixer_warning,
+            sample_prices: robust.sample_prices,
             league,
             mapped_filters,
         })
@@ -2854,6 +2984,188 @@ impl CraftService {
 
     pub fn spec_from_toml(&self, toml_str: &str) -> Result<CraftSpec> {
         toml::from_str(toml_str).context("failed to parse CraftSpec TOML")
+    }
+}
+
+fn format_trade_price(amount: f64, currency: &str) -> String {
+    let lower = currency.to_ascii_lowercase();
+    let short_c = match lower.as_str() {
+        "divine" | "div" => "d",
+        "chaos" | "c" => "c",
+        "exalted" | "exalt" | "ex" => "ex",
+        "mirror" => " mirror",
+        other => other,
+    };
+    if (amount - amount.round()).abs() < 1e-6 {
+        format!("{}{}", amount.round() as i64, short_c)
+    } else {
+        format!("{amount:.1}{short_c}")
+    }
+}
+
+fn trade_price_to_div(amount: f64, currency: &str, chaos_per_div: f64, ex_per_div: f64) -> Option<f64> {
+    if !amount.is_finite() || amount <= 0.0 {
+        return None;
+    }
+    match currency.to_ascii_lowercase().as_str() {
+        "divine" | "div" => Some(amount),
+        "chaos" | "c" => Some(amount / chaos_per_div.max(1e-6)),
+        "exalted" | "exalt" | "ex" => Some(amount / ex_per_div.max(1e-6)),
+        "mirror" => Some(amount * 1000.0),
+        _ => None,
+    }
+}
+
+fn parse_tablet_uses_str(raw: &str) -> (Option<u32>, Option<u32>) {
+    let trimmed = raw.trim();
+    if let Some((lhs, rhs)) = trimmed.split_once('/') {
+        let rem = lhs.trim().parse::<u32>().ok();
+        let max_u = rhs.trim().parse::<u32>().ok();
+        (rem, max_u)
+    } else {
+        let rem = trimmed.parse::<u32>().ok();
+        (rem, None)
+    }
+}
+
+fn extract_tablet_uses(item: Option<&serde_json::Value>) -> (Option<u32>, Option<u32>) {
+    let Some(props) = item
+        .and_then(|it| it.get("properties"))
+        .and_then(|p| p.as_array())
+    else {
+        return (None, None);
+    };
+    for prop in props {
+        let name = prop.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        if name.to_ascii_lowercase().contains("uses") {
+            if let Some(val_str) = prop
+                .get("values")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|pair| pair.as_array().and_then(|p| p.first()).or(Some(pair)))
+                .and_then(|s| s.as_str())
+            {
+                let parsed = parse_tablet_uses_str(val_str);
+                if parsed.0.is_some() {
+                    return parsed;
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
+/// Compute an outlier-resistant buyable Trade2 floor price from fetched listing samples,
+/// suppressing corrupted bricks, depleted low-use Precursor Tablets, and price-fixer lowballs.
+pub fn compute_robust_trade_floor(
+    listings: &[TradeListingSample],
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    is_tablet: bool,
+) -> RobustTradeFloor {
+    #[derive(Clone)]
+    struct PricedSample<'a> {
+        div_price: f64,
+        formatted: String,
+        sample: &'a TradeListingSample,
+    }
+
+    let mut all_priced: Vec<PricedSample<'_>> = listings
+        .iter()
+        .filter_map(|sample| {
+            let div_price =
+                trade_price_to_div(sample.amount, &sample.currency, chaos_per_div, ex_per_div)?;
+            let formatted = format_trade_price(sample.amount, &sample.currency);
+            Some(PricedSample {
+                div_price,
+                formatted,
+                sample,
+            })
+        })
+        .collect();
+
+    if all_priced.is_empty() {
+        return RobustTradeFloor {
+            robust_floor: None,
+            raw_lowest: None,
+            sample_prices: Vec::new(),
+            price_fixer_warning: None,
+        };
+    }
+
+    all_priced.sort_by(|a, b| a.div_price.total_cmp(&b.div_price));
+    let raw_lowest = all_priced[0].formatted.clone();
+    let raw_lowest_div = all_priced[0].div_price;
+    let sample_prices: Vec<String> = all_priced
+        .iter()
+        .take(6)
+        .map(|p| p.formatted.clone())
+        .collect();
+
+    // Filter out corrupted items when uncorrupted listings exist.
+    let mut valid: Vec<PricedSample<'_>> = if all_priced.iter().any(|p| !p.sample.corrupted) {
+        all_priced
+            .iter()
+            .filter(|p| !p.sample.corrupted)
+            .cloned()
+            .collect()
+    } else {
+        all_priced.clone()
+    };
+
+    // For Precursor Tablets, filter out depleted (<= 2 uses) tablets when full / >= 5 use tablets exist.
+    if is_tablet {
+        let has_healthy_uses = valid.iter().any(|p| {
+            match (p.sample.uses_remaining, p.sample.max_uses) {
+                (Some(rem), Some(max_u)) => rem >= 5 || (max_u > 0 && rem >= max_u),
+                (Some(rem), None) => rem >= 5,
+                _ => false,
+            }
+        });
+        if has_healthy_uses {
+            let healthy: Vec<PricedSample<'_>> = valid
+                .iter()
+                .filter(|p| !matches!(p.sample.uses_remaining, Some(rem) if rem <= 2))
+                .cloned()
+                .collect();
+            if !healthy.is_empty() {
+                valid = healthy;
+            }
+        }
+    }
+
+    // Outlier / price-fixer suppression on ascending Divine-sorted valid listings.
+    let mut chosen_idx = 0usize;
+    if valid.len() >= 5 {
+        let median = valid[valid.len() / 2].div_price;
+        let max_skip = valid.len() / 2;
+        while chosen_idx < max_skip && valid[chosen_idx].div_price < 0.55 * median {
+            chosen_idx += 1;
+        }
+        if valid.len() >= 6 && valid[0].div_price < 0.75 * valid[2].div_price {
+            chosen_idx = chosen_idx.max(2);
+        }
+    } else if valid.len() >= 3 && valid[0].div_price < 0.55 * valid[1].div_price {
+        chosen_idx = 1;
+    }
+
+    let chosen = &valid[chosen_idx];
+    let robust_floor = chosen.formatted.clone();
+    let robust_div = chosen.div_price;
+
+    let price_fixer_warning = if raw_lowest_div < 0.80 * robust_div {
+        Some(format!(
+            "Skipped lowball/depleted outlier(s) at {raw_lowest}; real floor ≈ {robust_floor}"
+        ))
+    } else {
+        None
+    };
+
+    RobustTradeFloor {
+        robust_floor: Some(robust_floor),
+        raw_lowest: Some(raw_lowest),
+        sample_prices,
+        price_fixer_warning,
     }
 }
 

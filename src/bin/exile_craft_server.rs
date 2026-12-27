@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -69,6 +69,23 @@ async fn health(State(st): State<AppState>) -> Json<HealthResponse> {
         root_dir: st.svc.root_dir().display().to_string(),
         mode: "web",
     })
+}
+
+#[derive(Deserialize)]
+struct WasmBundleQuery {
+    repoe_dir: Option<String>,
+}
+
+async fn get_wasm_dataset_bundle(
+    State(st): State<AppState>,
+    Query(q): Query<WasmBundleQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let svc = Arc::clone(&st.svc);
+    let res = tokio::task::spawn_blocking(move || svc.wasm_dataset_bundle(q.repoe_dir.as_deref()))
+        .await
+        .map_err(|e| err_resp(anyhow::anyhow!(e)))?
+        .map_err(err_resp)?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
 }
 
 async fn get_presets(
@@ -280,6 +297,7 @@ async fn main() -> anyhow::Result<()> {
 
     let api = Router::new()
         .route("/api/health", get(health))
+        .route("/api/wasm/dataset-bundle", get(get_wasm_dataset_bundle))
         .route("/api/presets", get(get_presets))
         .route("/api/bases", get(get_bases))
         .route("/api/base-mods", post(post_base_mods))

@@ -17,7 +17,25 @@
 //!    found a finite policy.
 
 use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+struct Instant;
+
+#[cfg(target_arch = "wasm32")]
+impl Instant {
+    #[inline]
+    fn now() -> Self {
+        Self
+    }
+
+    #[inline]
+    fn elapsed(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
 
 use anyhow::Result;
 use rustc_hash::FxHashMap;

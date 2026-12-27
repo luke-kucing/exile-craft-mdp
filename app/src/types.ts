@@ -2,6 +2,7 @@ export type GameMode = "poe1" | "poe2";
 export type AffixSide = "prefix" | "suffix";
 export type ItemRarity = "normal" | "magic" | "rare";
 export type SolverMode = "auto" | "late_refinement" | "lao_star" | "bfs";
+export type ComputeMode = "server" | "wasm";
 
 export interface ExchangeRates {
   source?: string;
@@ -71,6 +72,7 @@ export interface RiskSpec {
   weight_sensitivity_pct?: number;
   weight_sensitivity_trials?: number;
   max_states?: number;
+  tablet_3_to_1_recycle?: boolean;
 }
 
 export interface CraftSpec {
@@ -270,6 +272,7 @@ export interface SolveResponse {
   side_analysis?: SideCompletionAnalysis | null;
   flip_opportunities: FlipOpportunityRow[];
   pruned_methods?: string[];
+  compute_backend?: ComputeMode;
 }
 
 export interface ConcreteMod {
@@ -365,8 +368,18 @@ export interface TradeSearchResponse {
   query_id: string;
   total: number;
   cheapest_price?: string | null;
+  raw_lowest_price?: string | null;
+  price_fixer_warning?: string | null;
+  sample_prices?: string[];
   league: string;
   mapped_filters: string[];
+}
+
+export interface SavedCustomCraft {
+  id: string;
+  name: string;
+  savedAt: string;
+  spec: CraftSpec;
 }
 
 export interface CompileGoalResponse {

@@ -3008,3 +3008,201 @@ fn test_poe2_1_0_full_weight_coverage_zero_placeholders() {
     assert_eq!(w_omens, 600, "of Omens must be calibrated weight 600");
     assert!(w_prayers < w_omens);
 }
+
+/// 36. Verify PoE2 Precursor Tablet 3-to-1 Reforging Bench recycling reduces Rare `RestartFromBase`
+///     cost to exact `(2/3) * restart_cost` on Normal-base restarts and lowers optimal EV,
+///     while NEVER discounting a Magic buy-in base.
+#[test]
+fn test_tablet_3_to_1_recycle_reduces_rare_reset_cost() {
+    let live_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/live/repoe");
+    let prices_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/prices_1_0_live.json");
+    let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/poe2_ritual_tablet_rerolls.toml");
+    if !live_dir.join("mods.json").exists() || !prices_path.exists() {
+        return;
+    }
+
+    let ds = RepoeDataset::load(&live_dir, None).unwrap();
+    let prices = PriceTable::load(&prices_path).unwrap();
+    let base_spec = CraftSpec::load(&spec_path).unwrap();
+    let pool = ModPool::build(&ds, &base_spec).unwrap();
+    assert!(pool.is_tablet, "Ritual Tablet pool must be flagged as tablet");
+
+    // Normal buy-in base (`cost = 0.06d`)
+    let normal_base = &base_spec.buy_in_bases[0];
+    let normal_start = pool
+        .state_from_buy_in_base(normal_base, &base_spec, false, false)
+        .unwrap();
+    assert_eq!(normal_start.rarity, ItemRarity::Normal);
+
+    // 1. Verify Rare `RestartFromBase` cost is exact `(2/3) * restart_cost` when enabled, vs `restart_cost` when disabled.
+    let mut spec_on = base_spec.clone();
+    spec_on.risk.tablet_3_to_1_recycle = true;
+    let eng_on = ActionEngine::new(&ds, &pool, &spec_on, prices.clone(), normal_start, normal_base.cost);
+
+    let mut spec_off = base_spec.clone();
+    spec_off.risk.tablet_3_to_1_recycle = false;
+    let eng_off = ActionEngine::new(&ds, &pool, &spec_off, prices.clone(), normal_start, normal_base.cost);
+
+    let mut rare_brick = CraftState::empty_rare();
+    rare_brick.open_p = 0;
+    rare_brick.open_s = 0;
+    let rare_acts_on = eng_on.actions_from(&pool, rare_brick);
+    let reset_on = rare_acts_on
+        .iter()
+        .find(|a| a.is_reset)
+        .expect("Rare state must have a reset action");
+    assert_eq!(reset_on.name, "3-to-1 Reforge Recycle (Restart Base)");
+    let expected_recycled = normal_base.cost * (2.0 / 3.0);
+    assert!(
+        (reset_on.cost - expected_recycled).abs() < 1e-12,
+        "expected Rare 3-to-1 recycle reset cost {expected_recycled}, got {}",
+        reset_on.cost
+    );
+
+    let rare_acts_off = eng_off.actions_from(&pool, rare_brick);
+    let reset_off = rare_acts_off
+        .iter()
+        .find(|a| a.is_reset)
+        .expect("Rare state must have a reset action when recycle disabled");
+    assert_eq!(reset_off.name, "Abandon & Buy Fresh Base");
+    assert!(
+        (reset_off.cost - normal_base.cost).abs() < 1e-12,
+        "expected standard Rare reset cost {}, got {}",
+        normal_base.cost,
+        reset_off.cost
+    );
+
+    // Non-Rare (Magic) state on Normal-base restart must NOT get the Rare 3-to-1 discount.
+    let mut magic_state = normal_start;
+    magic_state.rarity = ItemRarity::Magic;
+    magic_state.open_p = 0;
+    let magic_reset = eng_on
+        .actions_from(&pool, magic_state)
+        .into_iter()
+        .find(|a| a.is_reset)
+        .expect("Magic state must have a reset action");
+    assert_eq!(magic_reset.name, "Abandon & Buy Fresh Base");
+    assert!((magic_reset.cost - normal_base.cost).abs() < 1e-12);
+
+    // 2. Verify full MDP EV is strictly lower with `tablet_3_to_1_recycle = true` vs `false`.
+    let g_on = MdpGraph::build(&pool, &eng_on, normal_start);
+    let ev_on = solve_policy_iteration(&g_on).unwrap().start_cost(&g_on);
+
+    let g_off = MdpGraph::build(&pool, &eng_off, normal_start);
+    let ev_off = solve_policy_iteration(&g_off).unwrap().start_cost(&g_off);
+
+    assert!(
+        ev_on < ev_off,
+        "3-to-1 Reforge recycling EV ({ev_on:.6}) must strictly beat unrecycled EV ({ev_off:.6})"
+    );
+
+    // 3. Verify a Magic buy-in base (e.g. `Magic Extra Reroll Ritual Tablet`, cost 0.60d)
+    //    is NEVER falsely discounted by 1/3 on Rare reset!
+    let magic_base = &base_spec.buy_in_bases[1];
+    let magic_start = pool
+        .state_from_buy_in_base(magic_base, &base_spec, false, false)
+        .unwrap();
+    assert_eq!(magic_start.rarity, ItemRarity::Magic);
+
+    let eng_magic = ActionEngine::new(&ds, &pool, &spec_on, prices, magic_start, magic_base.cost);
+    let reset_magic_buyin = eng_magic
+        .actions_from(&pool, rare_brick)
+        .into_iter()
+        .find(|a| a.is_reset)
+        .expect("Rare state on Magic buy-in must have reset action");
+    assert_eq!(reset_magic_buyin.name, "Abandon & Buy Fresh Base");
+    assert!(
+        (reset_magic_buyin.cost - magic_base.cost).abs() < 1e-12,
+        "Magic buy-in base reset cost ({}) must NOT be discounted to 2/3!",
+        reset_magic_buyin.cost
+    );
+}
+
+/// 37. Verify `compute_robust_trade_floor` suppresses depleted low-use tablets, corrupted bricks,
+///     and price-fixer lowballs to recover the real buyable Trade2 floor.
+#[test]
+fn test_robust_trade_floor_skips_price_fixer_and_depleted_tablets() {
+    use exile_craft_mdp::service::{TradeListingSample, compute_robust_trade_floor};
+
+    let listings = vec![
+        TradeListingSample {
+            amount: 3.0,
+            currency: "chaos".into(),
+            corrupted: false,
+            uses_remaining: Some(1),
+            max_uses: Some(10),
+        },
+        TradeListingSample {
+            amount: 3.0,
+            currency: "chaos".into(),
+            corrupted: false,
+            uses_remaining: Some(10),
+            max_uses: Some(10),
+        },
+        TradeListingSample {
+            amount: 5.0,
+            currency: "chaos".into(),
+            corrupted: true,
+            uses_remaining: Some(10),
+            max_uses: Some(10),
+        },
+        TradeListingSample {
+            amount: 10.0,
+            currency: "chaos".into(),
+            corrupted: false,
+            uses_remaining: Some(10),
+            max_uses: Some(10),
+        },
+        TradeListingSample {
+            amount: 10.0,
+            currency: "chaos".into(),
+            corrupted: false,
+            uses_remaining: Some(10),
+            max_uses: Some(10),
+        },
+        TradeListingSample {
+            amount: 11.0,
+            currency: "chaos".into(),
+            corrupted: false,
+            uses_remaining: Some(10),
+            max_uses: Some(10),
+        },
+        TradeListingSample {
+            amount: 12.0,
+            currency: "chaos".into(),
+            corrupted: false,
+            uses_remaining: Some(10),
+            max_uses: Some(10),
+        },
+        TradeListingSample {
+            amount: 12.0,
+            currency: "chaos".into(),
+            corrupted: false,
+            uses_remaining: Some(10),
+            max_uses: Some(10),
+        },
+    ];
+
+    let floor = compute_robust_trade_floor(&listings, 35.0, 150.0, true);
+    assert_eq!(floor.robust_floor.as_deref(), Some("10c"));
+    assert_eq!(floor.raw_lowest.as_deref(), Some("3c"));
+    assert!(
+        floor.price_fixer_warning.is_some(),
+        "expected price_fixer_warning when 3c outliers are skipped for 10c floor"
+    );
+    assert!(
+        floor
+            .price_fixer_warning
+            .as_deref()
+            .unwrap()
+            .contains("3c")
+            && floor
+                .price_fixer_warning
+                .as_deref()
+                .unwrap()
+                .contains("10c"),
+        "warning should mention raw lowest and robust floor: {:?}",
+        floor.price_fixer_warning
+    );
+    assert_eq!(floor.sample_prices.len(), 6);
+}
