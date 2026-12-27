@@ -2,6 +2,7 @@ pub mod analytics;
 pub mod benchmark;
 pub mod graph;
 pub mod lao_star;
+pub mod late_refinement;
 pub mod optimal_stopping;
 pub mod policy_iteration;
 pub mod profiler;

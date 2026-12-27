@@ -9,9 +9,9 @@ use smallvec::SmallVec;
 use crate::data::repoe::{AffixSide, EssenceBehavior};
 use crate::data::spec::{CraftSpec, CraftingMethod, GameMode, ItemRarity};
 use crate::engine::actions::{
-    ActionEngine, POE2_CATALYSTS, TransitionKind, ancient_bone_price_key, bloodvial_for_base,
-    forgemark_price_key, is_catalysable, is_weapon_or_jewellery, preserved_bone_price_key,
-    sanguar_for_base,
+    ActionEngine, CraftAction, POE2_CATALYSTS, TransitionKind, ancient_bone_price_key,
+    bloodvial_for_base, forgemark_price_key, is_catalysable, is_weapon_or_jewellery,
+    preserved_bone_price_key, sanguar_for_base,
 };
 use crate::engine::mod_pool::{
     ANCIENT_BONE_ILVL_FLOOR, BLOODVIAL_ILVL_FLOOR, GREATER_ORB_ILVL_FLOOR,
@@ -34,6 +34,18 @@ pub struct LaoStarResult {
     pub envelope_states: usize,
     pub outer_iterations: usize,
     pub hit_state_cap: bool,
+}
+
+/// Optional per-solve guidance hooks for LAO* (economic action filtering + coarse value priority).
+pub struct LaoStarGuidance<'a> {
+    /// Optional per-state action filter: return `true` to keep `act` at `state`.
+    /// Safety rule: if the filter rejects EVERY action from `state` (or drops every non-reset
+    /// action when `raw_actions` had non-reset actions), LAO* falls back to keeping all raw
+    /// actions so a solvable state never becomes an artificial dead end.
+    pub allow_action: Option<&'a dyn Fn(CraftState, &CraftAction) -> bool>,
+    /// Optional coarse value oracle `V_coarse(proj(state))` used strictly to sharpen
+    /// `expansion_priority` (NEVER assigned as `V[s]`, preserving strict admissibility of `h(s)`).
+    pub coarse_value: Option<&'a dyn Fn(CraftState) -> Option<f64>>,
 }
 
 /// Conservative action envelope `(c_min, p_max[t])` for Lyapunov supermartingale bounds.
@@ -1974,6 +1986,40 @@ pub fn expansion_priority(state: CraftState, reach_prob: f64, pool: &ModPool) ->
     progress_tier * reach_prob.max(1e-12).powf(0.45) * frac_bonus
 }
 
+/// Safely apply `guidance.allow_action`, preserving all raw actions if filtering would drop
+/// every action (or drop every non-reset action when non-reset actions existed).
+fn filter_guided_actions(
+    state: CraftState,
+    raw_actions: Vec<CraftAction>,
+    guidance: Option<&LaoStarGuidance<'_>>,
+) -> Vec<CraftAction> {
+    let Some(pred) = guidance.and_then(|g| g.allow_action) else {
+        return raw_actions;
+    };
+    let had_non_reset = raw_actions.iter().any(|a| !a.is_reset);
+    let mut flags: SmallVec<[bool; 32]> = SmallVec::with_capacity(raw_actions.len());
+    let mut kept_any = false;
+    let mut kept_non_reset = false;
+    for act in &raw_actions {
+        let ok = pred(state, act);
+        flags.push(ok);
+        if ok {
+            kept_any = true;
+            if !act.is_reset {
+                kept_non_reset = true;
+            }
+        }
+    }
+    if !kept_any || (had_non_reset && !kept_non_reset) {
+        return raw_actions;
+    }
+    raw_actions
+        .into_iter()
+        .zip(flags)
+        .filter_map(|(act, ok)| ok.then_some(act))
+        .collect()
+}
+
 /// Solve the Stochastic Shortest Path crafting MDP via Heuristic-Steered LAO*.
 ///
 /// Expands only states reachable under promising greedy policies while maintaining exact
@@ -1986,6 +2032,18 @@ pub fn solve_lao_star(
     engine: &ActionEngine,
     start_state: CraftState,
     max_states: Option<usize>,
+) -> Result<LaoStarResult> {
+    solve_lao_star_with_guidance(pool, engine, start_state, max_states, None)
+}
+
+/// Solve the Stochastic Shortest Path crafting MDP via Heuristic-Steered LAO* with optional
+/// action-filtering and coarse-value priority guidance.
+pub fn solve_lao_star_with_guidance(
+    pool: &ModPool,
+    engine: &ActionEngine,
+    start_state: CraftState,
+    max_states: Option<usize>,
+    guidance: Option<&LaoStarGuidance<'_>>,
 ) -> Result<LaoStarResult> {
     let h_ctx = HeuristicContext::new(pool, engine);
     let limit = max_states.unwrap_or(usize::MAX);
@@ -2129,12 +2187,52 @@ pub fn solve_lao_star(
                 break;
             }
 
-            // Order fringe by expansion priority (highest reach_prob + closest to goal first).
-            fringe.sort_by(|&(id_a, prob_a), &(id_b, prob_b)| {
-                let pa = expansion_priority(states[id_a], prob_a, pool);
-                let pb = expansion_priority(states[id_b], prob_b, pool);
-                pb.total_cmp(&pa).then_with(|| id_a.cmp(&id_b))
-            });
+            // Order fringe by expansion priority (highest reach_prob + closest to goal first),
+            // optionally sharpened by a smooth, bounded coarse value factor around the fringe median.
+            if let Some(vc_fn) = guidance.and_then(|g| g.coarse_value) {
+                let mut vc_vals: Vec<Option<f64>> = Vec::with_capacity(fringe.len());
+                let mut finite_vcs: Vec<f64> = Vec::with_capacity(fringe.len());
+                for &(sid, _) in &fringe {
+                    let v = vc_fn(states[sid]).filter(|v| v.is_finite() && *v >= 0.0);
+                    if let Some(val) = v {
+                        finite_vcs.push(val);
+                    }
+                    vc_vals.push(v);
+                }
+                let v_ref = if finite_vcs.is_empty() {
+                    0.0
+                } else {
+                    finite_vcs.sort_by(f64::total_cmp);
+                    let mid = finite_vcs.len() / 2;
+                    if finite_vcs.len() % 2 == 1 {
+                        finite_vcs[mid]
+                    } else {
+                        0.5 * (finite_vcs[mid - 1] + finite_vcs[mid])
+                    }
+                };
+                let mut scored: Vec<(usize, f64, f64)> = fringe
+                    .iter()
+                    .zip(vc_vals)
+                    .map(|(&(sid, prob), vc)| {
+                        let base = expansion_priority(states[sid], prob, pool);
+                        let factor = match vc {
+                            Some(v_c) => ((1.0 + v_ref) / (1.0 + v_c)).sqrt().clamp(0.5, 4.0),
+                            None => 1.0,
+                        };
+                        (sid, prob, base * factor)
+                    })
+                    .collect();
+                scored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+                for (dst, (sid, prob, _)) in fringe.iter_mut().zip(scored) {
+                    *dst = (sid, prob);
+                }
+            } else {
+                fringe.sort_by(|&(id_a, prob_a), &(id_b, prob_b)| {
+                    let pa = expansion_priority(states[id_a], prob_a, pool);
+                    let pb = expansion_priority(states[id_b], prob_b, pool);
+                    pb.total_cmp(&pa).then_with(|| id_a.cmp(&id_b))
+                });
+            }
 
             // Adaptive batch sizing: surgical early (`32`), fast on large graphs (`up to 256`).
             let batch_size = (expanded_non_goal_count / 6).clamp(32, 256);
@@ -2148,7 +2246,11 @@ pub fn solve_lao_star(
                 if expanded_non_goal_count + goal_count >= effective_cap {
                     break;
                 }
-                let raw_actions = engine.actions_from(pool, states[sid]);
+                let raw_actions = filter_guided_actions(
+                    states[sid],
+                    engine.actions_from(pool, states[sid]),
+                    guidance,
+                );
                 let mut indexed = Vec::with_capacity(raw_actions.len());
                 for act in raw_actions {
                     let transition = match act.kind {
@@ -2437,7 +2539,11 @@ pub fn solve_lao_star(
             None
         };
         for fid in added_boundary {
-            let raw_actions = engine.actions_from(pool, states[fid]);
+            let raw_actions = filter_guided_actions(
+                states[fid],
+                engine.actions_from(pool, states[fid]),
+                guidance,
+            );
             let mut indexed = Vec::new();
             for act in raw_actions {
                 let transition = match act.kind {

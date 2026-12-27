@@ -12,6 +12,7 @@ use crate::engine::mod_pool::ModPool;
 use crate::service::{CompileGoalRequest, CraftService, PresetSummary, prune_irrelevant_methods};
 use crate::solver::graph::MdpGraph;
 use crate::solver::lao_star::solve_lao_star;
+use crate::solver::late_refinement::{LateRefinementConfig, solve_late_refinement};
 use crate::solver::policy_iteration::solve_policy_iteration;
 
 /// Solver strategy evaluated by the PoE2-CraftBench benchmark harness.
@@ -26,6 +27,8 @@ pub enum BenchStrategy {
     LaoStar,
     /// Goal-pruned Heuristic-Steered LAO* capped at `cap`.
     LaoStarPruned,
+    /// Goal-pruned Price-Conditioned Late-Milestone Refinement capped at `cap`.
+    LateRefinement,
     /// High-cap goal-pruned BFS oracle baseline capped at `oracle_cap`.
     BfsOracle,
 }
@@ -36,6 +39,7 @@ impl BenchStrategy {
         BenchStrategy::BfsPruned,
         BenchStrategy::LaoStar,
         BenchStrategy::LaoStarPruned,
+        BenchStrategy::LateRefinement,
         BenchStrategy::BfsOracle,
     ];
 
@@ -45,6 +49,7 @@ impl BenchStrategy {
             BenchStrategy::BfsPruned => "bfs_pruned",
             BenchStrategy::LaoStar => "lao_star",
             BenchStrategy::LaoStarPruned => "lao_star_pruned",
+            BenchStrategy::LateRefinement => "late_refinement",
             BenchStrategy::BfsOracle => "bfs_oracle",
         }
     }
@@ -54,6 +59,7 @@ impl BenchStrategy {
             BenchStrategy::BfsCapped | BenchStrategy::LaoStar => false,
             BenchStrategy::BfsPruned
             | BenchStrategy::LaoStarPruned
+            | BenchStrategy::LateRefinement
             | BenchStrategy::BfsOracle => true,
         }
     }
@@ -63,7 +69,8 @@ impl BenchStrategy {
             BenchStrategy::BfsCapped
             | BenchStrategy::BfsPruned
             | BenchStrategy::LaoStar
-            | BenchStrategy::LaoStarPruned => cap,
+            | BenchStrategy::LaoStarPruned
+            | BenchStrategy::LateRefinement => cap,
             BenchStrategy::BfsOracle => oracle_cap,
         }
     }
@@ -191,6 +198,7 @@ struct BaseEval {
     edges: usize,
     hit_cap: bool,
     first_action: String,
+    pruned_dimensions: Vec<String>,
 }
 
 enum BaseSolveOutcome {
@@ -218,10 +226,11 @@ fn solve_base_with_strategy(
     track_h: bool,
 ) -> Result<BaseSolveOutcome> {
     let start_state = pool.state_from_buy_in_base(base, spec, track_w, track_h)?;
-    let engine = ActionEngine::new(dataset, pool, spec, prices.clone(), start_state, base.cost);
 
     match strategy {
         BenchStrategy::BfsCapped | BenchStrategy::BfsPruned | BenchStrategy::BfsOracle => {
+            let engine =
+                ActionEngine::new(dataset, pool, spec, prices.clone(), start_state, base.cost);
             let graph = MdpGraph::build_with_limit(pool, &engine, start_state, Some(limit));
             let states = graph.num_states();
             let edges = graph.num_edges();
@@ -242,6 +251,7 @@ fn solve_base_with_strategy(
                         edges,
                         hit_cap,
                         first_action,
+                        pruned_dimensions: Vec::new(),
                     }))
                 }
                 Err(err) => Ok(BaseSolveOutcome::Failed {
@@ -256,6 +266,8 @@ fn solve_base_with_strategy(
             }
         }
         BenchStrategy::LaoStar | BenchStrategy::LaoStarPruned => {
+            let engine =
+                ActionEngine::new(dataset, pool, spec, prices.clone(), start_state, base.cost);
             match solve_lao_star(pool, &engine, start_state, Some(limit)) {
                 Ok(res) => {
                     let states = res.graph.num_states();
@@ -275,6 +287,51 @@ fn solve_base_with_strategy(
                         edges,
                         hit_cap: res.hit_state_cap,
                         first_action,
+                        pruned_dimensions: Vec::new(),
+                    }))
+                }
+                Err(err) => Ok(BaseSolveOutcome::Failed {
+                    buy_in_name: base.name.clone(),
+                    states: 0,
+                    expanded_states: 0,
+                    envelope_states: None,
+                    edges: 0,
+                    hit_cap: false,
+                    reason: err.to_string(),
+                }),
+            }
+        }
+        BenchStrategy::LateRefinement => {
+            match solve_late_refinement(
+                dataset,
+                pool,
+                spec,
+                prices,
+                start_state,
+                start_state,
+                base.cost,
+                Some(limit),
+                LateRefinementConfig::default(),
+            ) {
+                Ok(res) => {
+                    let states = res.graph.num_states();
+                    let edges = res.graph.num_edges();
+                    let total_ev_div = base.cost + res.solution.start_cost(&res.graph);
+                    let first_action = res
+                        .solution
+                        .start_action_name(&res.graph)
+                        .unwrap_or("GOAL")
+                        .to_string();
+                    Ok(BaseSolveOutcome::Solved(BaseEval {
+                        buy_in_name: base.name.clone(),
+                        total_ev_div,
+                        states,
+                        expanded_states: res.fine_expanded,
+                        envelope_states: Some(res.fine_envelope),
+                        edges,
+                        hit_cap: res.hit_state_cap,
+                        first_action,
+                        pruned_dimensions: res.pruned_dimensions,
                     }))
                 }
                 Err(err) => Ok(BaseSolveOutcome::Failed {
@@ -371,6 +428,12 @@ fn run_case_strategy(
     if !solved.is_empty() {
         solved.sort_by(|a, b| a.total_ev_div.total_cmp(&b.total_ev_div));
         let best = &solved[0];
+        let mut pruned_all = pruned_methods;
+        for dim in &best.pruned_dimensions {
+            if !pruned_all.contains(dim) {
+                pruned_all.push(dim.clone());
+            }
+        }
         Ok(SolverBenchRow {
             case_id: case.case_id.to_string(),
             label: case.label.to_string(),
@@ -386,7 +449,7 @@ fn run_case_strategy(
             hit_cap: best.hit_cap,
             solve_ms,
             first_action: best.first_action.clone(),
-            pruned_methods,
+            pruned_methods: pruned_all,
         })
     } else if let Some((
         buy_in_name,
@@ -447,17 +510,7 @@ fn resolve_case_spec(
     }
 }
 
-/// Run the curated PoE2-CraftBench solver benchmark suite across all strategies.
-pub fn run_solver_benchmark(
-    svc: &CraftService,
-    cap: usize,
-    oracle_cap: usize,
-    filter: Option<&str>,
-) -> Result<SolverBenchReport> {
-    if cap == 0 || oracle_cap == 0 {
-        anyhow::bail!("benchmark state caps must be > 0 (got cap={cap}, oracle_cap={oracle_cap})");
-    }
-
+fn select_bench_cases(filter: Option<&str>) -> Result<Vec<BenchCaseDef>> {
     let all_cases = default_bench_cases();
     let selected: Vec<BenchCaseDef> = match filter.map(str::trim).filter(|s| !s.is_empty()) {
         Some(needle) => {
@@ -482,17 +535,40 @@ pub fn run_solver_benchmark(
         );
     }
 
+    Ok(selected)
+}
+
+fn load_preset_map(
+    svc: &CraftService,
+    selected: &[BenchCaseDef],
+) -> Result<HashMap<String, PresetSummary>> {
     let needs_presets = selected
         .iter()
         .any(|c| matches!(c.source, BenchCaseSource::Preset { .. }));
-    let preset_map: HashMap<String, PresetSummary> = if needs_presets {
-        svc.list_presets()?
+    if needs_presets {
+        Ok(svc
+            .list_presets()?
             .into_iter()
             .map(|p| (p.id.clone(), p))
-            .collect()
+            .collect())
     } else {
-        HashMap::new()
-    };
+        Ok(HashMap::new())
+    }
+}
+
+/// Run the curated PoE2-CraftBench solver benchmark suite across all strategies.
+pub fn run_solver_benchmark(
+    svc: &CraftService,
+    cap: usize,
+    oracle_cap: usize,
+    filter: Option<&str>,
+) -> Result<SolverBenchReport> {
+    if cap == 0 || oracle_cap == 0 {
+        anyhow::bail!("benchmark state caps must be > 0 (got cap={cap}, oracle_cap={oracle_cap})");
+    }
+
+    let selected = select_bench_cases(filter)?;
+    let preset_map = load_preset_map(svc, &selected)?;
 
     let prices = svc.current_price_table();
     let mut rows = Vec::with_capacity(selected.len() * BenchStrategy::ALL.len());
@@ -616,6 +692,350 @@ pub fn format_bench_markdown(report: &SolverBenchReport) -> String {
     out
 }
 
+/// Economic price regime for Phase 2 price-conditioned Pareto sweep experiments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EconomyRegime {
+    /// Early league economy: cheaper late-stage omens/locks (0.45x), pricier basic chaos/exalts (1.4x).
+    Day2LeagueStart,
+    /// Unmodified live league price snapshot.
+    Week2Live,
+    /// Late league inflation: expensive late-stage omens/locks/fracturing/ancient orbs (3.0x).
+    LateLeagueInflation,
+}
+
+impl EconomyRegime {
+    pub const ALL: &'static [EconomyRegime] = &[
+        EconomyRegime::Day2LeagueStart,
+        EconomyRegime::Week2Live,
+        EconomyRegime::LateLeagueInflation,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EconomyRegime::Day2LeagueStart => "day2_league_start",
+            EconomyRegime::Week2Live => "week2_live",
+            EconomyRegime::LateLeagueInflation => "late_league_inflation",
+        }
+    }
+}
+
+fn is_expensive_late_price_key(key: &str) -> bool {
+    matches!(
+        key,
+        "omen_of_whittling"
+            | "omen_of_light"
+            | "omen_of_abyssal_echoes"
+            | "omen_greater_exaltation"
+            | "omen_catalysing_exaltation"
+            | "fracturing_orb"
+            | "perfect_exalted_orb"
+            | "perfect_chaos_orb"
+    ) || key.starts_with("omen_homogenising_")
+        || key.starts_with("ancient_")
+}
+
+/// Pure helper returning a price table scaled for a target PoE2 economy regime.
+pub fn apply_economy_regime(base_prices: &PriceTable, regime: EconomyRegime) -> PriceTable {
+    let mut out = base_prices.clone();
+    match regime {
+        EconomyRegime::Week2Live => {}
+        EconomyRegime::Day2LeagueStart => {
+            for (k, v) in out.prices.iter_mut() {
+                if is_expensive_late_price_key(k) {
+                    *v *= 0.45;
+                } else if matches!(k.as_str(), "chaos_orb" | "exalted_orb") {
+                    *v *= 1.4;
+                }
+            }
+        }
+        EconomyRegime::LateLeagueInflation => {
+            for (k, v) in out.prices.iter_mut() {
+                if is_expensive_late_price_key(k) {
+                    *v *= 3.0;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Single `(case, economy, alpha)` row in a price-conditioned Pareto sweep report.
+#[derive(Debug, Clone, Serialize)]
+pub struct ParetoSweepRow {
+    pub case_id: String,
+    pub economy: String,
+    pub alpha: f64,
+    pub buy_in_name: String,
+    pub total_ev_div: f64,
+    pub oracle_ev_div: f64,
+    pub ev_gap_pct: f64,
+    pub coarse_states: usize,
+    pub fine_states: usize,
+    pub gated_actions: usize,
+    pub pruned_dimensions: Vec<String>,
+    pub used_coarse_fallback: bool,
+    pub solve_ms: f64,
+}
+
+/// Full price-conditioned Late-Milestone Refinement Pareto sweep report.
+#[derive(Debug, Clone, Serialize)]
+pub struct ParetoSweepReport {
+    pub generated_at_unix: u64,
+    pub cap: usize,
+    pub oracle_cap: usize,
+    pub alphas: Vec<f64>,
+    pub rows: Vec<ParetoSweepRow>,
+}
+
+struct ParetoBaseEval {
+    buy_in_name: String,
+    total_ev_div: f64,
+    coarse_states: usize,
+    fine_states: usize,
+    gated_actions: usize,
+    pruned_dimensions: Vec<String>,
+    used_coarse_fallback: bool,
+}
+
+/// Run the price-conditioned Late-Milestone Refinement Pareto sweep across economy regimes and `alphas`.
+pub fn run_pareto_sweep(
+    svc: &CraftService,
+    cap: usize,
+    oracle_cap: usize,
+    alphas: &[f64],
+    filter: Option<&str>,
+) -> Result<ParetoSweepReport> {
+    if cap == 0 || oracle_cap == 0 {
+        anyhow::bail!("pareto state caps must be > 0 (got cap={cap}, oracle_cap={oracle_cap})");
+    }
+    if alphas.is_empty() {
+        anyhow::bail!("alphas must contain at least one positive finite value");
+    }
+    for &a in alphas {
+        if !a.is_finite() || a <= 0.0 {
+            anyhow::bail!("alpha must be finite and > 0 (got {a})");
+        }
+    }
+
+    let selected = select_bench_cases(filter)?;
+    let preset_map = load_preset_map(svc, &selected)?;
+    let base_prices = svc.current_price_table();
+    let mut rows = Vec::with_capacity(selected.len() * EconomyRegime::ALL.len() * alphas.len());
+
+    for case in &selected {
+        let (base_spec, explicit_dir) = resolve_case_spec(svc, case, &preset_map)?;
+        base_spec.validate()?;
+        let (_resolved_dir, dataset) =
+            svc.resolve_dataset_for_spec(&base_spec, explicit_dir.as_deref())?;
+        let pool = ModPool::build(&dataset, &base_spec)?;
+
+        let mut working_spec = base_spec.clone();
+        let _ = prune_irrelevant_methods(&mut working_spec, &pool, &dataset);
+        working_spec.risk.max_states = Some(cap);
+
+        let bases: Vec<BuyInBase> = if working_spec.buy_in_bases.is_empty() {
+            vec![BuyInBase {
+                name: format!("Clean {}", pool.base.name),
+                cost: 0.05,
+                rarity: None,
+                initial_mods: Vec::new(),
+            }]
+        } else {
+            working_spec.buy_in_bases.clone()
+        };
+
+        let track_w = working_spec.game == GameMode::Poe2
+            && working_spec.has_method(CraftingMethod::ChaosWhittling);
+        let track_h = working_spec.game == GameMode::Poe2
+            && (working_spec.has_method(CraftingMethod::HomogenisingExalt)
+                || working_spec.has_method(CraftingMethod::HomogenisingCoronation));
+
+        for &regime in EconomyRegime::ALL {
+            let regime_prices = apply_economy_regime(&base_prices, regime);
+
+            // Compute regime oracle baseline once (BFS oracle, falling back to LAO* pruned at oracle_cap if BFS is unsolved).
+            let bfs_oracle_row = run_case_strategy(
+                case,
+                BenchStrategy::BfsOracle,
+                &base_spec,
+                &dataset,
+                &pool,
+                &regime_prices,
+                cap,
+                oracle_cap,
+            )?;
+            let oracle_ev = if bfs_oracle_row.total_ev_div.is_finite() {
+                bfs_oracle_row.total_ev_div
+            } else {
+                let lao_oracle_row = run_case_strategy(
+                    case,
+                    BenchStrategy::LaoStarPruned,
+                    &base_spec,
+                    &dataset,
+                    &pool,
+                    &regime_prices,
+                    oracle_cap,
+                    oracle_cap,
+                )?;
+                lao_oracle_row.total_ev_div
+            };
+
+            for &alpha in alphas {
+                let t0 = Instant::now();
+                let cfg = LateRefinementConfig {
+                    alpha,
+                    ..LateRefinementConfig::default()
+                };
+
+                let outcomes: Vec<Option<ParetoBaseEval>> = bases
+                    .par_iter()
+                    .map(|b| -> Result<Option<ParetoBaseEval>> {
+                        let start_state =
+                            pool.state_from_buy_in_base(b, &working_spec, track_w, track_h)?;
+                        match solve_late_refinement(
+                            &dataset,
+                            &pool,
+                            &working_spec,
+                            &regime_prices,
+                            start_state,
+                            start_state,
+                            b.cost,
+                            Some(cap),
+                            cfg,
+                        ) {
+                            Ok(res) => Ok(Some(ParetoBaseEval {
+                                buy_in_name: b.name.clone(),
+                                total_ev_div: b.cost + res.solution.start_cost(&res.graph),
+                                coarse_states: res.coarse_states,
+                                fine_states: res.fine_states,
+                                gated_actions: res.gated_actions,
+                                pruned_dimensions: res.pruned_dimensions,
+                                used_coarse_fallback: res.used_coarse_fallback,
+                            })),
+                            Err(_) => Ok(None),
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+
+                let solve_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let mut solved: Vec<ParetoBaseEval> = outcomes.into_iter().flatten().collect();
+
+                if !solved.is_empty() {
+                    solved.sort_by(|a, b| a.total_ev_div.total_cmp(&b.total_ev_div));
+                    let best = solved.remove(0);
+                    let ev_gap_pct = if best.total_ev_div.is_finite() && oracle_ev.is_finite() {
+                        let gap = 100.0 * (best.total_ev_div - oracle_ev) / oracle_ev.max(1e-9);
+                        if gap.abs() < 1e-9 { 0.0 } else { gap }
+                    } else {
+                        f64::INFINITY
+                    };
+                    rows.push(ParetoSweepRow {
+                        case_id: case.case_id.to_string(),
+                        economy: regime.as_str().to_string(),
+                        alpha,
+                        buy_in_name: best.buy_in_name,
+                        total_ev_div: best.total_ev_div,
+                        oracle_ev_div: oracle_ev,
+                        ev_gap_pct,
+                        coarse_states: best.coarse_states,
+                        fine_states: best.fine_states,
+                        gated_actions: best.gated_actions,
+                        pruned_dimensions: best.pruned_dimensions,
+                        used_coarse_fallback: best.used_coarse_fallback,
+                        solve_ms,
+                    });
+                } else {
+                    rows.push(ParetoSweepRow {
+                        case_id: case.case_id.to_string(),
+                        economy: regime.as_str().to_string(),
+                        alpha,
+                        buy_in_name: bases[0].name.clone(),
+                        total_ev_div: f64::INFINITY,
+                        oracle_ev_div: oracle_ev,
+                        ev_gap_pct: f64::INFINITY,
+                        coarse_states: 0,
+                        fine_states: 0,
+                        gated_actions: 0,
+                        pruned_dimensions: Vec::new(),
+                        used_coarse_fallback: false,
+                        solve_ms,
+                    });
+                }
+            }
+        }
+    }
+
+    let generated_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    Ok(ParetoSweepReport {
+        generated_at_unix,
+        cap,
+        oracle_cap,
+        alphas: alphas.to_vec(),
+        rows,
+    })
+}
+
+/// Format a `ParetoSweepReport` as a GitHub-flavored Markdown table.
+pub fn format_pareto_markdown(report: &ParetoSweepReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# PoE2-CraftBench Price-Conditioned Pareto Sweep (cap={}, oracle_cap={})\n\n",
+        report.cap, report.oracle_cap
+    ));
+    out.push_str(
+        "| Case | Economy | Alpha | Buy-In | Total EV (div) | Oracle EV (div) | EV Gap % | Coarse | Fine | Gated | Fallback | Solve (ms) | Pruned Dims |\n",
+    );
+    out.push_str(
+        "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | --- |\n",
+    );
+
+    for row in &report.rows {
+        let total_ev = if row.total_ev_div.is_finite() {
+            format!("{:.3}", row.total_ev_div)
+        } else {
+            "UNSOLVED".to_string()
+        };
+        let oracle_ev = if row.oracle_ev_div.is_finite() {
+            format!("{:.3}", row.oracle_ev_div)
+        } else {
+            "UNSOLVED".to_string()
+        };
+        let gap = if row.ev_gap_pct.is_finite() {
+            format!("{:+.2}%", row.ev_gap_pct)
+        } else {
+            "n/a".to_string()
+        };
+        let fallback = if row.used_coarse_fallback { "YES" } else { "no" };
+        let pruned = if row.pruned_dimensions.is_empty() {
+            "-".to_string()
+        } else {
+            escape_md_cell(&row.pruned_dimensions.join("; "))
+        };
+        out.push_str(&format!(
+            "| {} | {} | {:.2} | {} | {} | {} | {} | {} | {} | {} | {} | {:.1} | {} |\n",
+            escape_md_cell(&row.case_id),
+            escape_md_cell(&row.economy),
+            row.alpha,
+            escape_md_cell(&row.buy_in_name),
+            total_ev,
+            oracle_ev,
+            gap,
+            row.coarse_states,
+            row.fine_states,
+            row.gated_actions,
+            fallback,
+            row.solve_ms,
+            pruned,
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,7 +1081,44 @@ mod tests {
         assert!(md.contains("poe2_ritual_tablet_rerolls"));
         assert!(md.contains("lao_star"));
         assert!(md.contains("lao_star_pruned"));
+        assert!(md.contains("late_refinement"));
         assert!(md.contains("bfs_oracle"));
+        println!("{md}");
+    }
+
+    #[test]
+    fn apply_economy_regime_and_pareto_gloves_smoke() {
+        let svc = CraftService::new(CraftService::discover_root())
+            .expect("CraftService should initialize from repo root");
+        let base_prices = svc.current_price_table();
+
+        let day2 = apply_economy_regime(&base_prices, EconomyRegime::Day2LeagueStart);
+        let live = apply_economy_regime(&base_prices, EconomyRegime::Week2Live);
+        let late = apply_economy_regime(&base_prices, EconomyRegime::LateLeagueInflation);
+
+        if let Some(&w) = base_prices.prices.get("omen_of_whittling") {
+            assert!((day2.prices["omen_of_whittling"] - w * 0.45).abs() < 1e-12);
+            assert!((live.prices["omen_of_whittling"] - w).abs() < 1e-12);
+            assert!((late.prices["omen_of_whittling"] - w * 3.0).abs() < 1e-12);
+        }
+        if let Some(&c) = base_prices.prices.get("chaos_orb") {
+            assert!((day2.prices["chaos_orb"] - c * 1.4).abs() < 1e-12);
+            assert!((late.prices["chaos_orb"] - c).abs() < 1e-12);
+        }
+
+        let report = run_pareto_sweep(&svc, 2_000, 6_000, &[1.0, 2.5], Some("gloves"))
+            .expect("gloves pareto sweep should succeed");
+        assert_eq!(report.rows.len(), EconomyRegime::ALL.len() * 2);
+        for row in &report.rows {
+            assert_eq!(row.case_id, "poe2_gloves_haunted_katla");
+            assert!(row.total_ev_div.is_finite() && row.total_ev_div > 0.0);
+            assert!(row.oracle_ev_div.is_finite() && row.oracle_ev_div > 0.0);
+            assert!(row.ev_gap_pct.is_finite());
+        }
+        let md = format_pareto_markdown(&report);
+        assert!(md.contains("day2_league_start"));
+        assert!(md.contains("week2_live"));
+        assert!(md.contains("late_league_inflation"));
         println!("{md}");
     }
 }

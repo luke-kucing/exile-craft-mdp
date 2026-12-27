@@ -1245,12 +1245,17 @@ export function VisualPlannerTab({
                     {
                       id: "auto",
                       label: "Auto",
-                      tip: "LAO* for 3+ target or capped crafts; exact BFS for small crafts",
+                      tip: "Late-Ref for 3+ target or capped PoE2 crafts; exact BFS for small crafts",
+                    },
+                    {
+                      id: "late_refinement",
+                      label: "Late-Ref",
+                      tip: "Phase 2: Price-Conditioned Late-Milestone Refinement (coarse-to-fine LAO*)",
                     },
                     {
                       id: "lao_star",
                       label: "LAO*",
-                      tip: "Always run Heuristic-Steered LAO* SSP solver",
+                      tip: "Phase 1: Always run Heuristic-Steered LAO* SSP solver",
                     },
                     {
                       id: "bfs",
@@ -1391,19 +1396,35 @@ export function VisualPlannerTab({
                   {(() => {
                     const activeEntry: BuyInEntrySummary | undefined = solution.entries[0];
                     if (!activeEntry) return null;
+                    const isLateRef = activeEntry.solver_engine === "late_refinement";
                     const isLao = activeEntry.solver_engine === "lao_star";
-                    const label = isLao
-                      ? activeEntry.envelope_states != null
-                        ? `LAO* · ${activeEntry.envelope_states.toLocaleString()} env / ${activeEntry.states.toLocaleString()} states`
-                        : `LAO* · ${activeEntry.states.toLocaleString()} states`
-                      : `BFS · ${activeEntry.states.toLocaleString()} states`;
-                    const title = isLao
-                      ? `Heuristic-Steered LAO* SSP solver (${(activeEntry.expanded_states ?? activeEntry.states).toLocaleString()} expanded, ${activeEntry.envelope_states?.toLocaleString() ?? "?"} optimal envelope, ${activeEntry.states.toLocaleString()} closed graph states)`
-                      : `Exact BFS + Policy Iteration (${activeEntry.states.toLocaleString()} states)`;
+                    const engineTag = isLateRef ? "Late-Ref" : isLao ? "LAO*" : "BFS";
+                    const label =
+                      (isLateRef || isLao) && activeEntry.envelope_states != null
+                        ? `${engineTag} · ${activeEntry.envelope_states.toLocaleString()} env / ${activeEntry.states.toLocaleString()} states`
+                        : `${engineTag} · ${activeEntry.states.toLocaleString()} states`;
+                    const title = isLateRef
+                      ? `Phase 2 Price-Conditioned Late-Milestone Refinement (${(activeEntry.expanded_states ?? activeEntry.states).toLocaleString()} expanded, ${activeEntry.envelope_states?.toLocaleString() ?? "?"} optimal envelope, ${activeEntry.states.toLocaleString()} closed graph states)`
+                      : isLao
+                        ? `Heuristic-Steered LAO* SSP solver (${(activeEntry.expanded_states ?? activeEntry.states).toLocaleString()} expanded, ${activeEntry.envelope_states?.toLocaleString() ?? "?"} optimal envelope, ${activeEntry.states.toLocaleString()} closed graph states)`
+                        : `Exact BFS + Policy Iteration (${activeEntry.states.toLocaleString()} states)`;
                     return (
                       <span
-                        className={`badge num ${isLao ? "badge-crafted" : "badge-tier"}`}
-                        style={{ fontSize: 10, padding: "1px 6px", fontWeight: 600 }}
+                        className={`badge num ${
+                          isLateRef ? "" : isLao ? "badge-crafted" : "badge-tier"
+                        }`}
+                        style={{
+                          fontSize: 10,
+                          padding: "1px 6px",
+                          fontWeight: 600,
+                          ...(isLateRef
+                            ? {
+                                background: "rgba(167, 139, 250, 0.16)",
+                                borderColor: "rgba(167, 139, 250, 0.42)",
+                                color: "#c4b5fd",
+                              }
+                            : {}),
+                        }}
                         title={title}
                       >
                         {label}
@@ -1835,22 +1856,42 @@ export function VisualPlannerTab({
                             {formatMulti(e.total_ev, prices)}
                           </td>
                           <td className="num" style={{ color: "var(--muted)" }}>
-                            <span
-                              className={`badge ${
-                                e.solver_engine === "lao_star" ? "badge-crafted" : "badge-tier"
-                              }`}
-                              style={{ marginRight: 6, fontSize: 10, padding: "1px 5px" }}
-                              title={
-                                e.solver_engine === "lao_star"
-                                  ? `LAO* (${(e.expanded_states ?? e.states).toLocaleString()} expanded · ${e.envelope_states?.toLocaleString() ?? "?"} env / ${e.states.toLocaleString()} states)`
-                                  : `BFS (${e.states.toLocaleString()} states)`
-                              }
-                            >
-                              {e.solver_engine === "lao_star" ? "LAO*" : "BFS"}
-                            </span>
-                            {e.solver_engine === "lao_star" && e.envelope_states != null
-                              ? `${e.envelope_states.toLocaleString()} env / ${e.states.toLocaleString()}`
-                              : e.states.toLocaleString()}
+                            {(() => {
+                              const isLateRef = e.solver_engine === "late_refinement";
+                              const isLao = e.solver_engine === "lao_star";
+                              const engineTag = isLateRef ? "Late-Ref" : isLao ? "LAO*" : "BFS";
+                              return (
+                                <>
+                                  <span
+                                    className={`badge ${
+                                      isLateRef ? "" : isLao ? "badge-crafted" : "badge-tier"
+                                    }`}
+                                    style={{
+                                      marginRight: 6,
+                                      fontSize: 10,
+                                      padding: "1px 5px",
+                                      ...(isLateRef
+                                        ? {
+                                            background: "rgba(167, 139, 250, 0.16)",
+                                            borderColor: "rgba(167, 139, 250, 0.42)",
+                                            color: "#c4b5fd",
+                                          }
+                                        : {}),
+                                    }}
+                                    title={
+                                      isLateRef || isLao
+                                        ? `${engineTag} (${(e.expanded_states ?? e.states).toLocaleString()} expanded · ${e.envelope_states?.toLocaleString() ?? "?"} env / ${e.states.toLocaleString()} states)`
+                                        : `BFS (${e.states.toLocaleString()} states)`
+                                    }
+                                  >
+                                    {engineTag}
+                                  </span>
+                                  {(isLateRef || isLao) && e.envelope_states != null
+                                    ? `${e.envelope_states.toLocaleString()} env / ${e.states.toLocaleString()}`
+                                    : e.states.toLocaleString()}
+                                </>
+                              );
+                            })()}
                             {e.state_capped && (
                               <button
                                 className="badge"

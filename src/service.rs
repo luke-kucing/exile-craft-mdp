@@ -29,6 +29,7 @@ use crate::engine::state::{
 use crate::solver::analytics::{ActionUsage, analyze_policy};
 use crate::solver::graph::{IndexedTransition, MdpGraph};
 use crate::solver::lao_star::solve_lao_star;
+use crate::solver::late_refinement::{LateRefinementConfig, solve_late_refinement};
 use crate::solver::policy_iteration::{PolicySolution, solve_policy_iteration};
 use crate::solver::profiler::{PolicyProfile, profile_budget_policy, profile_stationary_policy};
 use crate::solver::risk::{solve_budget_survival, solve_risk_averse};
@@ -547,6 +548,7 @@ struct SolvedMdp {
     solver_engine: &'static str,
     expanded_states: usize,
     envelope_states: Option<usize>,
+    pruned_dimensions: Vec<String>,
 }
 
 fn solve_bfs(
@@ -566,6 +568,7 @@ fn solve_bfs(
         solver_engine: "bfs",
         expanded_states,
         envelope_states: None,
+        pruned_dimensions: Vec::new(),
     })
 }
 
@@ -583,16 +586,58 @@ fn solve_lao(
         solver_engine: "lao_star",
         expanded_states: res.expanded_states,
         envelope_states: Some(res.envelope_states),
+        pruned_dimensions: Vec::new(),
     })
 }
 
-/// Smart MDP solver dispatch supporting `"auto"` (default), `"lao_star"`, and `"bfs"`.
+fn solve_late_ref(
+    dataset: &RepoeDataset,
+    pool: &ModPool,
+    engine: &ActionEngine,
+    start_state: CraftState,
+    max_states: Option<usize>,
+) -> Result<SolvedMdp> {
+    let res = solve_late_refinement(
+        dataset,
+        pool,
+        &engine.spec,
+        &engine.prices,
+        start_state,
+        engine.restart_state,
+        engine.restart_cost,
+        max_states,
+        LateRefinementConfig::default(),
+    )?;
+    let expanded_states = if res.fine_expanded > 0 {
+        res.fine_expanded
+    } else {
+        res.graph.num_states()
+    };
+    let envelope_states = if res.fine_envelope > 0 {
+        Some(res.fine_envelope)
+    } else {
+        None
+    };
+    Ok(SolvedMdp {
+        graph: res.graph,
+        solution: res.solution,
+        hit_state_cap: res.hit_state_cap,
+        solver_engine: "late_refinement",
+        expanded_states,
+        envelope_states,
+        pruned_dimensions: res.pruned_dimensions,
+    })
+}
+
+/// Smart MDP solver dispatch supporting `"auto"` (default), `"late_refinement"`, `"lao_star"`, and `"bfs"`.
 ///
-/// - `"auto"`: uses Heuristic-Steered LAO* directly for complex (`>= 3` target clause / group)
-///   crafts (with graceful fallback to BFS if LAO* returns `Err`). For `<= 2` target crafts, runs
-///   exact BFS first and automatically re-solves with LAO* if BFS hits `max_states`, keeping
-///   whichever solution yields lower finite `start_cost`.
+/// - `"auto"`: uses Phase 2 Price-Conditioned Late-Milestone Refinement (`solve_late_refinement`)
+///   for complex (`>= 3` target clause / group) PoE2 crafts (falling back cleanly to LAO* -> BFS
+///   only on `Err`), and LAO* for complex PoE1 crafts. For `<= 2` target crafts, runs exact BFS
+///   first and automatically re-solves with `solve_late_refinement` (falling back to LAO*) if BFS
+///   hits `max_states`, keeping whichever solution yields lower finite `start_cost`.
 fn solve_mdp_with_mode(
+    dataset: &RepoeDataset,
     pool: &ModPool,
     engine: &ActionEngine,
     start_state: CraftState,
@@ -603,22 +648,39 @@ fn solve_mdp_with_mode(
     match normalized.as_str() {
         "bfs" => solve_bfs(pool, engine, start_state, max_states),
         "lao_star" | "laostar" | "lao*" => solve_lao(pool, engine, start_state, max_states),
+        "late_refinement" | "late_ref" | "lateref" | "phase2" => {
+            solve_late_ref(dataset, pool, engine, start_state, max_states)
+        }
         "auto" | "" => {
             let target_complexity =
                 pool.goal.required_mask.count_ones() + pool.goal.at_least_masks.len() as u32;
             if target_complexity >= 3 {
-                match solve_lao(pool, engine, start_state, max_states) {
-                    Ok(lao) => Ok(lao),
-                    Err(_) => solve_bfs(pool, engine, start_state, max_states),
+                if engine.spec.game == GameMode::Poe2 {
+                    match solve_late_ref(dataset, pool, engine, start_state, max_states) {
+                        Ok(lr) => Ok(lr),
+                        Err(_) => match solve_lao(pool, engine, start_state, max_states) {
+                            Ok(lao) => Ok(lao),
+                            Err(_) => solve_bfs(pool, engine, start_state, max_states),
+                        },
+                    }
+                } else {
+                    match solve_lao(pool, engine, start_state, max_states) {
+                        Ok(lao) => Ok(lao),
+                        Err(_) => solve_bfs(pool, engine, start_state, max_states),
+                    }
                 }
             } else {
                 let bfs = solve_bfs(pool, engine, start_state, max_states)?;
                 if bfs.hit_state_cap {
-                    if let Ok(lao) = solve_lao(pool, engine, start_state, max_states) {
+                    let alt = solve_late_ref(dataset, pool, engine, start_state, max_states)
+                        .or_else(|_| solve_lao(pool, engine, start_state, max_states));
+                    if let Ok(refined) = alt {
                         let bfs_cost = bfs.solution.start_cost(&bfs.graph);
-                        let lao_cost = lao.solution.start_cost(&lao.graph);
-                        if lao_cost.is_finite() && (!bfs_cost.is_finite() || lao_cost < bfs_cost) {
-                            return Ok(lao);
+                        let refined_cost = refined.solution.start_cost(&refined.graph);
+                        if refined_cost.is_finite()
+                            && (!bfs_cost.is_finite() || refined_cost < bfs_cost)
+                        {
+                            return Ok(refined);
                         }
                     }
                 }
@@ -626,7 +688,7 @@ fn solve_mdp_with_mode(
             }
         }
         other => anyhow::bail!(
-            "invalid solver_mode '{other}': expected 'auto', 'lao_star', or 'bfs'"
+            "invalid solver_mode '{other}': expected 'auto', 'late_refinement', 'lao_star', or 'bfs'"
         ),
     }
 }
@@ -1159,7 +1221,7 @@ impl CraftService {
             self.resolve_dataset_for_spec(&spec, req.repoe_dir.as_deref())?;
         let prices = self.current_price_table();
         let pool = ModPool::build(&dataset, &spec)?;
-        let pruned_methods = prune_irrelevant_methods(&mut spec, &pool, &dataset);
+        let mut pruned_methods = prune_irrelevant_methods(&mut spec, &pool, &dataset);
         let unit = prices.unit.clone();
 
         let bases: Vec<BuyInBase> = if spec.buy_in_bases.is_empty() {
@@ -1194,6 +1256,7 @@ impl CraftService {
                 let engine =
                     ActionEngine::new(&dataset, &pool, &spec, prices.clone(), start_state, b.cost);
                 let solved = solve_mdp_with_mode(
+                    &dataset,
                     &pool,
                     &engine,
                     start_state,
@@ -1211,6 +1274,11 @@ impl CraftService {
             .collect::<Result<Vec<_>>>()?;
         evaluated.sort_by(|a, b| a.total_expected.total_cmp(&b.total_expected));
         let best = &evaluated[0];
+        for dim in &best.solved.pruned_dimensions {
+            if !pruned_methods.contains(dim) {
+                pruned_methods.push(dim.clone());
+            }
+        }
         let warnings = best.engine.price_warnings(&pool);
 
         let budget = req.budget.or(spec.risk.budget);
@@ -1388,6 +1456,7 @@ impl CraftService {
         // 1. Check sub-10ms MDP value-vector cache: first the full-craft graph from `restart_state`,
         //    then a state-specific cached graph (for unreachable/exotic fractured states).
         let (cached_pol, cache_hit) = self.get_or_solve_cached_policy(
+            &dataset,
             &spec,
             &resolved_dir,
             &pool,
@@ -1501,8 +1570,14 @@ impl CraftService {
                             start,
                             b.cost,
                         );
-                        let solved =
-                            solve_mdp_with_mode(&pool, &eng, start, spec.risk.max_states, None)?;
+                        let solved = solve_mdp_with_mode(
+                            &dataset,
+                            &pool,
+                            &eng,
+                            start,
+                            spec.risk.max_states,
+                            None,
+                        )?;
                         let tot = b.cost + solved.solution.start_cost(&solved.graph);
                         if tot < best_total {
                             best_total = tot;
@@ -1599,6 +1674,7 @@ impl CraftService {
 
     fn get_or_solve_cached_policy(
         &self,
+        dataset: &RepoeDataset,
         spec: &CraftSpec,
         resolved_dir: &str,
         pool: &ModPool,
@@ -1625,8 +1701,14 @@ impl CraftService {
         }
 
         let base_entry = {
-            let solved =
-                solve_mdp_with_mode(pool, engine, restart_state, spec.risk.max_states, None)?;
+            let solved = solve_mdp_with_mode(
+                dataset,
+                pool,
+                engine,
+                restart_state,
+                spec.risk.max_states,
+                None,
+            )?;
             Arc::new(CachedPolicy {
                 graph: solved.graph,
                 values: solved.solution.values,
@@ -1642,8 +1724,14 @@ impl CraftService {
         if base_entry.graph.state_to_id.contains_key(&abs_state) {
             Ok((base_entry, false))
         } else {
-            let solved =
-                solve_mdp_with_mode(pool, engine, abs_state, spec.risk.max_states, None)?;
+            let solved = solve_mdp_with_mode(
+                dataset,
+                pool,
+                engine,
+                abs_state,
+                spec.risk.max_states,
+                None,
+            )?;
             let st_entry = Arc::new(CachedPolicy {
                 graph: solved.graph,
                 values: solved.solution.values,
@@ -1703,6 +1791,7 @@ impl CraftService {
         );
 
         let (cached_pol, cache_hit) = self.get_or_solve_cached_policy(
+            &dataset,
             &spec,
             &resolved_dir,
             &pool,
@@ -1792,6 +1881,7 @@ impl CraftService {
         let before_item = req.item.clone();
         let before_abs = abstract_concrete_item(&before_item, &pool, track_w, track_h);
         let (cached_pol, cache_hit) = self.get_or_solve_cached_policy(
+            &dataset,
             &spec,
             &resolved_dir,
             &pool,
@@ -1948,6 +2038,7 @@ impl CraftService {
 
         let after_abs = abstract_concrete_item(&item, &pool, track_w, track_h);
         let (post_pol, post_cache_hit) = self.get_or_solve_cached_policy(
+            &dataset,
             &spec,
             &resolved_dir,
             &pool,
@@ -2036,6 +2127,7 @@ impl CraftService {
         let mut item = req.item.clone();
         let init_abs = abstract_concrete_item(&item, &pool, track_w, track_h);
         let (cached_pol, _) = self.get_or_solve_cached_policy(
+            &dataset,
             &spec,
             &resolved_dir,
             &pool,

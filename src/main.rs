@@ -23,7 +23,9 @@ use exile_craft_mdp::engine::mod_pool::{
 use exile_craft_mdp::engine::state::CraftState;
 use exile_craft_mdp::service::CraftService;
 use exile_craft_mdp::solver::analytics::{analyze_policy, run_mechanic_ablation};
-use exile_craft_mdp::solver::benchmark::{format_bench_markdown, run_solver_benchmark};
+use exile_craft_mdp::solver::benchmark::{
+    format_bench_markdown, format_pareto_markdown, run_pareto_sweep, run_solver_benchmark,
+};
 use exile_craft_mdp::solver::graph::{IndexedTransition, MdpGraph};
 use exile_craft_mdp::solver::policy_iteration::solve_policy_iteration;
 use exile_craft_mdp::solver::profiler::{profile_budget_policy, profile_stationary_policy};
@@ -189,6 +191,29 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+
+    /// Run price-conditioned Late-Milestone Refinement Pareto sweep across economy regimes and alphas
+    BenchPareto {
+        /// State cap for Late-Milestone Refinement
+        #[arg(long, default_value_t = 2000)]
+        cap: usize,
+
+        /// High state cap for the per-regime oracle baseline
+        #[arg(long, default_value_t = 12000)]
+        oracle_cap: usize,
+
+        /// Comma-separated economic activation multipliers alpha
+        #[arg(long, default_value = "1.0,1.5,2.5,4.0")]
+        alphas: String,
+
+        /// Optional substring filter on benchmark case ID or label
+        #[arg(long)]
+        filter: Option<String>,
+
+        /// Optional output path for the JSON Pareto sweep report
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -270,6 +295,45 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else {
             print!("{}", format_bench_markdown(&report));
+        }
+        return Ok(());
+    }
+
+    // `bench-pareto` runs the Phase 2 price-conditioned Late-Milestone Refinement Pareto sweep.
+    if let Commands::BenchPareto {
+        cap,
+        oracle_cap,
+        alphas,
+        filter,
+        out,
+    } = cli.command
+    {
+        let parsed_alphas: Vec<f64> = alphas
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                s.parse::<f64>()
+                    .with_context(|| format!("invalid alpha value '{s}' in --alphas"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let svc = CraftService::new(CraftService::discover_root())?;
+        let report =
+            run_pareto_sweep(&svc, cap, oracle_cap, &parsed_alphas, filter.as_deref())?;
+        if let Some(out_path) = out {
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            fs::write(&out_path, serde_json::to_string_pretty(&report)?).with_context(|| {
+                format!("failed to write Pareto report to {}", out_path.display())
+            })?;
+        }
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print!("{}", format_pareto_markdown(&report));
         }
         return Ok(());
     }
@@ -370,7 +434,9 @@ fn main() -> Result<()> {
                 .unwrap_or("craft");
             cmd_dump_rollouts(&dataset, &spec, spec_id, &prices, &out_dir, rollouts, seed, cli.json)
         }
-        Commands::SyncData { .. } | Commands::BenchSolvers { .. } => {
+        Commands::SyncData { .. }
+        | Commands::BenchSolvers { .. }
+        | Commands::BenchPareto { .. } => {
             unreachable!("handled before RepoeDataset::load")
         }
     }

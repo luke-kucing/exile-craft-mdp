@@ -1,7 +1,7 @@
 export type GameMode = "poe1" | "poe2";
 export type AffixSide = "prefix" | "suffix";
 export type ItemRarity = "normal" | "magic" | "rare";
-export type SolverMode = "auto" | "lao_star" | "bfs";
+export type SolverMode = "auto" | "late_refinement" | "lao_star" | "bfs";
 
 export interface ExchangeRates {
   source?: string;
