@@ -45,7 +45,9 @@ interface Props {
 }
 
 function classifyAction(name: string): string {
-  if (name.startsWith("Restart")) return "Reset";
+  if (name.startsWith("Restart") || name.startsWith("Abandon") || name.includes("Restart Base")) {
+    return "Restart Base";
+  }
   if (name.includes("Desecrate") || name.includes("Ancient") || name.includes("Veiled") || name.includes("Omen of Light")) {
     return "Abyss / Desecrate";
   }
@@ -73,6 +75,7 @@ export function EmulatorTab({
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
   const [busy, setBusy] = useState(false);
+  const [justReset, setJustReset] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [paletteFilter, setPaletteFilter] = useState<string>("All");
 
@@ -89,14 +92,22 @@ export function EmulatorTab({
   }, [customSpec?.nonce]);
 
   // Reset emulator whenever spec or buy-in base changes
-  const initEmulator = async (specToUse: CraftSpec, repoeDirToUse: string | undefined, idx: number) => {
+  const initEmulator = async (
+    specToUse: CraftSpec,
+    repoeDirToUse: string | undefined,
+    idx: number,
+    showResetToast = false
+  ) => {
+    const safeIdx = Math.min(idx, Math.max(0, specToUse.buy_in_bases.length - 1));
     setBusy(true);
     setError(null);
+    setJustReset(false);
+    setPaletteFilter("All");
     try {
       const resp = await api.emulateInit({
         spec: specToUse,
         repoe_dir: repoeDirToUse,
-        buy_in_index: idx,
+        buy_in_index: safeIdx,
       });
       setEmu(resp);
       setInitialEv(resp.remaining_ev);
@@ -112,7 +123,12 @@ export function EmulatorTab({
         },
       ]);
       setUndoStack([]);
+      if (showResetToast) {
+        setJustReset(true);
+        window.setTimeout(() => setJustReset(false), 1200);
+      }
     } catch (e) {
+      setEmu(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
@@ -425,10 +441,11 @@ export function EmulatorTab({
                 <button
                   className="btn btn-sm"
                   disabled={busy || !activeSpec}
-                  onClick={() => activeSpec && void initEmulator(activeSpec, activeRepoeDir, buyInIdx)}
+                  onClick={() => activeSpec && void initEmulator(activeSpec, activeRepoeDir, buyInIdx, true)}
                   title="Reset to clean starting base"
+                  style={justReset ? { borderColor: "var(--good)", color: "var(--good)" } : undefined}
                 >
-                  <RotateCcw size={12} /> Reset
+                  <RotateCcw size={12} /> {justReset ? "Reset!" : "Reset"}
                 </button>
               </div>
             </div>

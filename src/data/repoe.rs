@@ -578,8 +578,21 @@ impl RepoeDataset {
             }
 
             let weight = self.resolve_spawn_weight(mod_id, raw, base);
-            if weight == 0 && !raw.is_essence_only {
-                continue;
+            if weight == 0 {
+                if !raw.is_essence_only {
+                    continue;
+                }
+                let reachable_via_essence = self.essences.values().any(|ess| {
+                    ess.mods.iter().any(|(k, target_id)| {
+                        target_id == mod_id
+                            && (k.eq_ignore_ascii_case(&base.item_class)
+                                || k == "default"
+                                || base.tags.iter().any(|t| t.eq_ignore_ascii_case(k)))
+                    })
+                });
+                if !reachable_via_essence {
+                    continue;
+                }
             }
 
             let primary_group = raw

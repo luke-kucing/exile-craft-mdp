@@ -429,11 +429,13 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 }
 
 pub(crate) fn build_concrete_base_item(pool: &ModPool, spec: &CraftSpec, base: &BuyInBase) -> ConcreteItem {
+    let has_magic_pipeline = spec.has_method(CraftingMethod::TransmuteAugment)
+        || spec.has_method(CraftingMethod::GreaterTransmuteAugment)
+        || spec.has_method(CraftingMethod::PerfectTransmuteAugment)
+        || spec.has_method(CraftingMethod::Alchemy);
     let rarity = base.rarity.unwrap_or_else(|| {
-        if base.initial_mods.is_empty() {
-            ItemRarity::Rare
-        } else if base.initial_mods.len() <= 2 {
-            ItemRarity::Magic
+        if base.initial_mods.is_empty() && has_magic_pipeline {
+            ItemRarity::Normal
         } else {
             ItemRarity::Rare
         }
@@ -972,6 +974,68 @@ pub(crate) fn apply_concrete_action<R: Rng, S: std::hash::BuildHasher>(
             };
             remove_one_concrete_mod(item, rem_side, false, rng);
             item.mods.push(mod_def_to_concrete(mdef, false, true, false));
+            return true;
+        }
+        // PoE1 Essence: reforges Rare with guaranteed essence mod (+ up to 3 random mods)
+        item.rarity = ItemRarity::Rare;
+        item.mods.retain(|m| m.fractured);
+        item.mods.push(mod_def_to_concrete(mdef, false, true, false));
+        while item.mods.len() < 4 {
+            let Some(m) = roll_one_concrete_mod(item, pool, None, 0, false, rng) else {
+                break;
+            };
+            item.mods.push(m);
+        }
+        return true;
+    }
+
+    // 10b. PoE1 Orb of Scouring (respects fractured / metamod locks)
+    if name.contains("Scouring") {
+        let keep_p = item.mods.iter().any(|m| m.crafted && m.primary_group == "MetamodPrefixesLocked");
+        let keep_s = item.mods.iter().any(|m| m.crafted && m.primary_group == "MetamodSuffixesLocked");
+        item.mods.retain(|m| {
+            m.fractured
+                || (keep_p && m.side == AffixSide::Prefix)
+                || (keep_s && m.side == AffixSide::Suffix)
+        });
+        if item.mods.is_empty() {
+            item.rarity = ItemRarity::Normal;
+        }
+        return true;
+    }
+
+    // 10c. PoE1 Bench Metamods (Prefixes / Suffixes Cannot Be Changed)
+    if name.starts_with("Bench: Prefixes Cannot Be Changed") {
+        if !item.mods.iter().any(|m| m.crafted) && count_side(item, AffixSide::Suffix) < pool.max_suffixes as usize {
+            item.mods.push(ConcreteMod {
+                mod_id: "MetamodPrefixesCannotBeChanged".to_string(),
+                side: AffixSide::Suffix,
+                primary_group: "MetamodPrefixesLocked".to_string(),
+                groups: vec!["MetamodPrefixesLocked".to_string()],
+                tier: 1,
+                required_level: 1,
+                tags: Vec::new(),
+                fractured: false,
+                crafted: true,
+                desecrated: false,
+            });
+            return true;
+        }
+    }
+    if name.starts_with("Bench: Suffixes Cannot Be Changed") {
+        if !item.mods.iter().any(|m| m.crafted) && count_side(item, AffixSide::Prefix) < pool.max_prefixes as usize {
+            item.mods.push(ConcreteMod {
+                mod_id: "MetamodSuffixesCannotBeChanged".to_string(),
+                side: AffixSide::Prefix,
+                primary_group: "MetamodSuffixesLocked".to_string(),
+                groups: vec!["MetamodSuffixesLocked".to_string()],
+                tier: 1,
+                required_level: 1,
+                tags: Vec::new(),
+                fractured: false,
+                crafted: true,
+                desecrated: false,
+            });
             return true;
         }
     }

@@ -3206,3 +3206,152 @@ fn test_robust_trade_floor_skips_price_fixer_and_depleted_tablets() {
     );
     assert_eq!(floor.sample_prices.len(), 6);
 }
+
+#[test]
+fn test_all_presets_resolve_and_emulate_cleanly() {
+    use exile_craft_mdp::service::{CraftService, EmulateInitRequest};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let svc = CraftService::new(root.to_path_buf()).expect("CraftService::new should succeed");
+    let presets = svc.list_presets().expect("list_presets should succeed");
+    assert!(
+        presets.len() >= 25,
+        "expected all 25 example presets to be valid and listed, got {}",
+        presets.len()
+    );
+
+    for p in &presets {
+        let mut spec = p.spec.clone();
+        spec.risk.max_states = Some(4_000);
+        let init = svc.emulate_init(&EmulateInitRequest {
+            spec,
+            repoe_dir: Some(p.repoe_dir.clone()),
+            buy_in_index: 0,
+            item_override: None,
+        });
+        assert!(
+            init.is_ok(),
+            "preset '{}' [{}] failed emulate_init: {:?}",
+            p.id,
+            p.repoe_dir,
+            init.err()
+        );
+        let resp = init.unwrap();
+        assert!(
+            resp.remaining_ev.is_finite(),
+            "preset '{}' produced non-finite EV: {}",
+            p.id,
+            resp.remaining_ev
+        );
+    }
+}
+
+#[test]
+fn test_emulator_abandon_and_recycle_restart_actions_reset_item() {
+    use exile_craft_mdp::service::{CraftService, EmulateInitRequest, EmulateStepRequest};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let svc = CraftService::new(root.to_path_buf()).expect("CraftService::new should succeed");
+    let presets = svc.list_presets().expect("list_presets should succeed");
+
+    // 1. Standard gear preset: "Abandon & Buy Fresh Base"
+    let gloves = presets
+        .iter()
+        .find(|p| p.id == "poe2_gloves_haunted_katla")
+        .expect("poe2_gloves_haunted_katla preset must exist");
+    let init = svc
+        .emulate_init(&EmulateInitRequest {
+            spec: gloves.spec.clone(),
+            repoe_dir: Some(gloves.repoe_dir.clone()),
+            buy_in_index: 0,
+            item_override: None,
+        })
+        .expect("emulate_init gloves");
+    let stepped = svc
+        .emulate_step(&EmulateStepRequest {
+            spec: gloves.spec.clone(),
+            repoe_dir: Some(gloves.repoe_dir.clone()),
+            buy_in_index: 0,
+            item: init.item.clone(),
+            action_name: init.advice[0].action_name.clone(),
+            seed: Some(7),
+            interactive_reveal: false,
+            reveal_pick: None,
+            reroll_echoes: false,
+            reveal_side: None,
+            reveal_floor_ilvl: None,
+        })
+        .expect("emulate_step gloves");
+    let restarted = svc
+        .emulate_step(&EmulateStepRequest {
+            spec: gloves.spec.clone(),
+            repoe_dir: Some(gloves.repoe_dir.clone()),
+            buy_in_index: 0,
+            item: stepped.item.clone(),
+            action_name: "Abandon & Buy Fresh Base".to_string(),
+            seed: Some(8),
+            interactive_reveal: false,
+            reveal_pick: None,
+            reroll_echoes: false,
+            reveal_side: None,
+            reveal_floor_ilvl: None,
+        })
+        .expect("Abandon & Buy Fresh Base must succeed");
+    assert!(
+        restarted.summary_diff.starts_with("Restarted on fresh"),
+        "unexpected diff: {}",
+        restarted.summary_diff
+    );
+    assert_eq!(restarted.item.mods.len(), init.item.mods.len());
+
+    // 2. Tablet preset: "3-to-1 Reforge Recycle (Restart Base)"
+    let tablet = presets
+        .iter()
+        .find(|p| p.id == "poe2_ritual_tablet_rerolls")
+        .expect("poe2_ritual_tablet_rerolls preset must exist");
+    let t_init = svc
+        .emulate_init(&EmulateInitRequest {
+            spec: tablet.spec.clone(),
+            repoe_dir: Some(tablet.repoe_dir.clone()),
+            buy_in_index: 0,
+            item_override: None,
+        })
+        .expect("emulate_init tablet");
+    let t_step = svc
+        .emulate_step(&EmulateStepRequest {
+            spec: tablet.spec.clone(),
+            repoe_dir: Some(tablet.repoe_dir.clone()),
+            buy_in_index: 0,
+            item: t_init.item.clone(),
+            action_name: t_init.advice[0].action_name.clone(),
+            seed: Some(9),
+            interactive_reveal: false,
+            reveal_pick: None,
+            reroll_echoes: false,
+            reveal_side: None,
+            reveal_floor_ilvl: None,
+        })
+        .expect("emulate_step tablet");
+    assert!(!t_step.item.mods.is_empty());
+    let t_restarted = svc
+        .emulate_step(&EmulateStepRequest {
+            spec: tablet.spec.clone(),
+            repoe_dir: Some(tablet.repoe_dir.clone()),
+            buy_in_index: 0,
+            item: t_step.item.clone(),
+            action_name: "3-to-1 Reforge Recycle (Restart Base)".to_string(),
+            seed: Some(10),
+            interactive_reveal: false,
+            reveal_pick: None,
+            reroll_echoes: false,
+            reveal_side: None,
+            reveal_floor_ilvl: None,
+        })
+        .expect("3-to-1 Reforge Recycle (Restart Base) must succeed");
+    assert!(
+        t_restarted.summary_diff.starts_with("Restarted on fresh"),
+        "unexpected tablet diff: {}",
+        t_restarted.summary_diff
+    );
+    assert_eq!(t_restarted.item.mods.len(), t_init.item.mods.len());
+}

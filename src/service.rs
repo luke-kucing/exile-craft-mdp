@@ -1120,9 +1120,12 @@ impl CraftService {
             let Ok(spec) = CraftSpec::load(&path) else {
                 continue;
             };
-            let Ok((repoe_dir, _)) = self.resolve_dataset_for_spec(&spec, None) else {
+            let Ok((repoe_dir, ds)) = self.resolve_dataset_for_spec(&spec, None) else {
                 continue;
             };
+            if ModPool::build(&ds, &spec).is_err() {
+                continue;
+            }
             let filename = path
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -2051,9 +2054,9 @@ impl CraftService {
                 .map(|a| a.immediate_cost)
                 .unwrap_or(0.0);
 
-            if req.action_name.starts_with("Restart from") {
+            if is_restart_action_name(&req.action_name) {
                 item = build_concrete_base_item(&pool, &spec, &base);
-                action_cost = base.cost;
+                action_cost = if action_cost > 0.0 { action_cost } else { base.cost };
                 summary_diff = format!("Restarted on fresh {}", base.name);
             } else if req.interactive_reveal
                 && (req.action_name.contains("Desecrate")
@@ -2277,7 +2280,7 @@ impl CraftService {
             *action_counts.entry(act_name.clone()).or_insert(0) += 1;
 
             let before = item.clone();
-            if act_name.starts_with("Restart from") {
+            if is_restart_action_name(&act_name) {
                 item = build_concrete_base_item(&pool, &spec, &base);
                 resets += 1;
                 if recent_log.len() >= 20 {
@@ -4779,6 +4782,12 @@ fn prettify_preset_id(id: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn is_restart_action_name(name: &str) -> bool {
+    name.starts_with("Restart")
+        || name.starts_with("Abandon")
+        || name.contains("Restart Base")
 }
 
 fn default_sell_price_for_preset(id: &str, spec: &CraftSpec) -> f64 {

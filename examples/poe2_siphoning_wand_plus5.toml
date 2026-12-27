@@ -51,7 +51,7 @@ cost = 6.0
 rarity = "magic"
 [[buy_in_bases.initial_mods]]
 group = "LightningSpellLevel"
-side = "suffix"
+side = "prefix"
 tier_max = 1
 
 [[buy_in_bases]]
@@ -69,7 +69,7 @@ cost = 32.0
 rarity = "rare"
 [[buy_in_bases.initial_mods]]
 group = "LightningSpellLevel"
-side = "suffix"
+side = "prefix"
 tier_max = 1
 fractured = true
 
@@ -77,7 +77,7 @@ fractured = true
 name = "Donor +5 Lightning"
 cost = 5.0
 group = "LightningSpellLevel"
-side = "suffix"
+side = "prefix"
 tier_max = 1
 
 [[recombinator_donors]]
@@ -100,7 +100,7 @@ min_open_suffixes = 0
 
 [[goal.all_of]]
 group = "LightningSpellLevel"
-side = "suffix"
+side = "prefix"
 tier_max = 1
 
 [[goal.all_of]]
@@ -125,3 +125,4 @@ risk_aversion_lambda = 0.03
 monte_carlo_rollouts = 10000
 weight_sensitivity_pct = 15.0
 weight_sensitivity_trials = 10
+max_states = 6000
