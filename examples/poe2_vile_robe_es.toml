@@ -85,7 +85,7 @@ side = "prefix"
 tier_max = 1
 
 [[goal.all_of]]
-group = "HybridEnergyShield"
+group = "BaseLocalDefencesAndDefencePercent"
 side = "prefix"
 tier_max = 1
 

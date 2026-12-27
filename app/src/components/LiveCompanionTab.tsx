@@ -27,7 +27,7 @@ Item Level: 82
 165% increased Physical Damage
 Adds 24 to 48 Physical Damage
 +3 to Level of all Trap Skills
-+18% to Cold Resistance
+21% increased Attack Speed
 +31 to Intelligence`;
 
 const SAMPLE_BOW = `Item Class: Bows
@@ -76,7 +76,7 @@ Item Level: 82
 +3 to Level of all Lightning Spell Skills
 88% increased Spell Damage
 16% increased Cast Speed
-+38% to Cold Resistance`;
++31 to Intelligence`;
 
 const SAMPLE_BREACH_RING = `Item Class: Rings
 Rarity: Rare

@@ -63,12 +63,12 @@ side = "prefix"
 tier_max = 4
 
 [[goal.all_of]]
-group = "LocalAddedPhysicalDamage"
+group = "PhysicalDamage"
 side = "prefix"
 tier_max = 2
 
 [[goal.all_of]]
-group = "TrapSkillLevel"
+group = "IncreaseSocketedGemLevel"
 side = "suffix"
 tier_max = 3
 

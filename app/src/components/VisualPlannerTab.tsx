@@ -12,6 +12,10 @@ import {
   ShoppingBag,
   BarChart3,
   Zap,
+  ChevronDown,
+  ChevronRight,
+  ArrowDown,
+  CheckCircle2,
 } from "lucide-react";
 import { api, formatMulti, formatShort } from "../api/client";
 import type {
@@ -1272,6 +1276,8 @@ function PlaybookPhases({
   prices: PriceSnapshot | null;
   showRawStates: boolean;
 }) {
+  const [expandedPhases, setExpandedPhases] = useState<Record<number, boolean>>({});
+
   const grouped = useMemo(() => {
     const map = new Map<number, PlaybookRow[]>();
     for (const r of rows) {
@@ -1279,87 +1285,192 @@ function PlaybookPhases({
       list.push(r);
       map.set(r.milestone_hits, list);
     }
-    return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
+    return Array.from(map.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([hits, phaseRows]) => {
+        const startIdx = phaseRows.findIndex((r) => r.is_start);
+        const mainRow = startIdx >= 0 ? phaseRows[startIdx] : phaseRows[0];
+        const recoveryRows = phaseRows.filter((r) => r !== mainRow);
+        return { hits, mainRow, recoveryRows };
+      });
   }, [rows]);
 
   if (grouped.length === 0) {
     return <div style={{ color: "var(--muted)", fontSize: 12.5 }}>No reachable crafting steps found.</div>;
   }
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      {grouped.map(([hits, phaseRows], phaseIdx) => (
-        <div key={hits} className="phase-block">
-          <div className="phase-header">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="badge badge-tier-1">Phase {phaseIdx + 1}</span>
-              <span>
-                {hits === 0
-                  ? `0 of ${totalTargets} Targets Hit — Hunting First Mod`
-                  : `${hits} of ${totalTargets} Target${hits === 1 ? "" : "s"} Hit`}
-              </span>
-            </div>
-            <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 500 }}>
-              {phaseRows.length} key state{phaseRows.length === 1 ? "" : "s"}
-            </span>
-          </div>
+  const togglePhase = (hits: number) => {
+    setExpandedPhases((prev) => ({ ...prev, [hits]: !prev[hits] }));
+  };
 
-          {phaseRows.map((row, idx) => (
-            <div key={idx} className={`step-row ${row.is_start ? "start-row" : ""}`}>
-              {/* Left: Item State */}
-              <div style={{ minWidth: 0 }}>
-                {row.is_start && (
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {grouped.map(({ hits, mainRow, recoveryRows }, phaseIdx) => {
+        const isExpanded = !!expandedPhases[hits];
+        const nextPhase = grouped[phaseIdx + 1];
+        return (
+          <div key={hits}>
+            <div className="phase-block">
+              <div className="phase-header">
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span className="badge badge-tier-1">Step {phaseIdx + 1}</span>
+                  <span>
+                    {hits === 0
+                      ? `0 of ${totalTargets} Targets Hit — Roll Your First Target`
+                      : `${hits} of ${totalTargets} Target${hits === 1 ? "" : "s"} Hit`}
+                  </span>
+                </div>
+                <span className="num" style={{ fontSize: 12, color: "var(--gold-bright)", fontWeight: 700 }}>
+                  {formatShort(mainRow.remaining_ev, prices)} avg left
+                </span>
+              </div>
+
+              {/* Main Happy-Path Row */}
+              <div className={`step-row ${mainRow.is_start ? "start-row" : ""}`}>
+                <div style={{ minWidth: 0 }}>
                   <div
                     style={{
                       fontSize: 10.5,
                       fontWeight: 700,
                       textTransform: "uppercase",
                       letterSpacing: "0.04em",
-                      color: "var(--gold)",
+                      color: mainRow.is_start ? "var(--gold)" : "var(--good)",
                       marginBottom: 4,
                     }}
                   >
-                    Starting State
+                    {mainRow.is_start ? "Starting State" : "Clean Main Path"}
                   </div>
-                )}
-                <StateModPills
-                  modTags={row.mod_tags}
-                  statusFlags={row.status_flags}
-                  filledP={row.filled_p}
-                  maxP={row.max_p}
-                  filledS={row.filled_s}
-                  maxS={row.max_s}
-                  rarity={row.rarity}
-                  fallbackLabel={row.state_label}
-                />
-                {showRawStates && (
-                  <div className="num" style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 4 }}>
-                    {row.state_label}
+                  <StateModPills
+                    modTags={mainRow.mod_tags}
+                    statusFlags={mainRow.status_flags}
+                    filledP={mainRow.filled_p}
+                    maxP={mainRow.max_p}
+                    filledS={mainRow.filled_s}
+                    maxS={mainRow.max_s}
+                    rarity={mainRow.rarity}
+                    fallbackLabel={mainRow.state_label}
+                  />
+                  {showRawStates && (
+                    <div className="num" style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 4 }}>
+                      {mainRow.state_label}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="step-action-pill">{mainRow.action_name}</div>
+                  <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                    {mainRow.note}
                   </div>
-                )}
+                </div>
+
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ fontSize: 10.5, color: "var(--muted)", textTransform: "uppercase" }}>
+                    Avg Left
+                  </div>
+                  <div className="num" style={{ fontSize: 15, fontWeight: 700, color: "var(--gold-bright)" }}>
+                    {formatShort(mainRow.remaining_ev, prices)}
+                  </div>
+                </div>
               </div>
 
-              {/* Middle: Optimal Action */}
-              <div>
-                <div className="step-action-pill">{row.action_name}</div>
-                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-                  {row.note}
-                </div>
-              </div>
+              {/* Collapsible Recovery / Miss Branches Drawer */}
+              {recoveryRows.length > 0 && (
+                <div className="recovery-drawer">
+                  <button
+                    className="recovery-toggle"
+                    onClick={() => togglePhase(hits)}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span>
+                        If an orb misses, fills junk, or rolls a wrong tier ({recoveryRows.length} recovery{" "}
+                        {recoveryRows.length === 1 ? "play" : "plays"})
+                      </span>
+                    </span>
+                    <span style={{ fontSize: 11, color: "var(--muted)" }}>
+                      {isExpanded ? "Hide" : "Show recovery steps"}
+                    </span>
+                  </button>
 
-              {/* Right: Remaining Cost */}
-              <div style={{ textAlign: "right" }}>
-                <div style={{ fontSize: 10.5, color: "var(--muted)", textTransform: "uppercase" }}>
-                  Avg Left
+                  {isExpanded && (
+                    <div>
+                      <div className="recovery-hint">
+                        Only use these if your craft detours into junk mods or a lower-tier blocked mod (which adds
+                        cleanup cost compared to the clean main path above).
+                      </div>
+                      {recoveryRows.map((row, idx) => {
+                        const delta = row.remaining_ev - mainRow.remaining_ev;
+                        return (
+                          <div key={idx} className="step-row recovery-row">
+                            <div style={{ minWidth: 0 }}>
+                              <StateModPills
+                                modTags={row.mod_tags}
+                                statusFlags={row.status_flags}
+                                filledP={row.filled_p}
+                                maxP={row.max_p}
+                                filledS={row.filled_s}
+                                maxS={row.max_s}
+                                rarity={row.rarity}
+                                fallbackLabel={row.state_label}
+                              />
+                              {showRawStates && (
+                                <div className="num" style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 4 }}>
+                                  {row.state_label}
+                                </div>
+                              )}
+                            </div>
+
+                            <div>
+                              <div className="step-action-pill recovery-pill">{row.action_name}</div>
+                              <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                                {row.note}
+                              </div>
+                            </div>
+
+                            <div style={{ textAlign: "right" }}>
+                              <div className="num" style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text)" }}>
+                                {formatShort(row.remaining_ev, prices)}
+                              </div>
+                              {delta > 0.01 && (
+                                <div className="num" style={{ fontSize: 10.5, color: "var(--warn)" }}>
+                                  +{formatShort(delta, prices)} cleanup
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                <div className="num" style={{ fontSize: 14.5, fontWeight: 700, color: "var(--gold-bright)" }}>
-                  {formatShort(row.remaining_ev, prices)}
-                </div>
-              </div>
+              )}
             </div>
-          ))}
-        </div>
-      ))}
+
+            {/* Downward Progress Connector */}
+            <div className="phase-connector">
+              {nextPhase ? (
+                <>
+                  <ArrowDown size={13} color="var(--good)" />
+                  <span>
+                    Hit target #{nextPhase.hits} → Avg Left drops to{" "}
+                    <strong className="num" style={{ color: "var(--good)" }}>
+                      {formatShort(nextPhase.mainRow.remaining_ev, prices)}
+                    </strong>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 size={13} color="var(--good)" />
+                  <span style={{ color: "var(--good)", fontWeight: 600 }}>
+                    Hit final target → Craft Complete (0d left)
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

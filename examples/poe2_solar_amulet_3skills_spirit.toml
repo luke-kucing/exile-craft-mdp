@@ -37,7 +37,7 @@ name = "Magic T1 Spirit Solar Amulet"
 cost = 2.0
 rarity = "magic"
 [[buy_in_bases.initial_mods]]
-group = "IncreasedSpirit"
+group = "BaseSpirit"
 side = "prefix"
 tier_max = 1
 
@@ -46,7 +46,7 @@ name = "Magic +3 Spell Skills Solar Amulet"
 cost = 5.0
 rarity = "magic"
 [[buy_in_bases.initial_mods]]
-group = "SpellSkillLevel"
+group = "IncreaseSocketedGemLevel"
 side = "suffix"
 tier_max = 1
 
@@ -55,7 +55,7 @@ name = "Fractured T1 Spirit Solar Amulet"
 cost = 18.0
 rarity = "rare"
 [[buy_in_bases.initial_mods]]
-group = "IncreasedSpirit"
+group = "BaseSpirit"
 side = "prefix"
 tier_max = 1
 fractured = true
@@ -65,7 +65,7 @@ name = "Fractured +3 Spell Skills Solar Amulet"
 cost = 35.0
 rarity = "rare"
 [[buy_in_bases.initial_mods]]
-group = "SpellSkillLevel"
+group = "IncreaseSocketedGemLevel"
 side = "suffix"
 tier_max = 1
 fractured = true
@@ -75,17 +75,17 @@ min_open_prefixes = 0
 min_open_suffixes = 0
 
 [[goal.all_of]]
-group = "IncreasedSpirit"
+group = "BaseSpirit"
 side = "prefix"
 tier_max = 1
 
 [[goal.all_of]]
-group = "SpellSkillLevel"
+group = "IncreaseSocketedGemLevel"
 side = "suffix"
 tier_max = 1
 
 [[goal.all_of]]
-group = "GlobalEnergyShieldPercent"
+group = "EnergyShieldPercent"
 side = "prefix"
 tier_max = 1
 

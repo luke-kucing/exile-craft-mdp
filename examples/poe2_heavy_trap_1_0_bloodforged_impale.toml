@@ -66,12 +66,12 @@ side = "prefix"
 tier_max = 2
 
 [[goal.all_of]]
-group = "LocalAddedPhysicalDamage"
+group = "PhysicalDamage"
 side = "prefix"
 tier_max = 2
 
 [[goal.all_of]]
-group = "BloodforgedImpaleExtract"
+group = "ImpaleSurpassingChanceExtraction"
 side = "suffix"
 tier_max = 1
 

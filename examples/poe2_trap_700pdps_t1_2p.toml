@@ -70,7 +70,7 @@ side = "prefix"
 tier_max = 1
 
 [[goal.all_of]]
-group = "LocalAddedPhysicalDamage"
+group = "PhysicalDamage"
 side = "prefix"
 tier_max = 2
 

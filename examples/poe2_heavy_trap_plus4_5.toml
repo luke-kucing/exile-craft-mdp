@@ -56,7 +56,7 @@ name = "Magic +4/+5 Trap Skills Heavy Trap"
 cost = 2.50
 rarity = "magic"
 [[buy_in_bases.initial_mods]]
-group = "TrapSkillLevel"
+group = "IncreaseSocketedGemLevel"
 side = "suffix"
 tier_max = 2
 
@@ -65,7 +65,7 @@ name = "Fractured +4/+5 Trap Skills Heavy Trap"
 cost = 12.00
 rarity = "rare"
 [[buy_in_bases.initial_mods]]
-group = "TrapSkillLevel"
+group = "IncreaseSocketedGemLevel"
 side = "suffix"
 tier_max = 2
 fractured = true
@@ -80,7 +80,7 @@ side = "prefix"
 tier_max = 2
 
 [[goal.all_of]]
-group = "LocalAddedPhysicalDamage"
+group = "PhysicalDamage"
 side = "prefix"
 tier_max = 2
 
@@ -90,7 +90,7 @@ side = "suffix"
 tier_max = 2
 
 [[goal.all_of]]
-group = "TrapSkillLevel"
+group = "IncreaseSocketedGemLevel"
 side = "suffix"
 tier_max = 2
 

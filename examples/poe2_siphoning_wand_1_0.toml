@@ -46,7 +46,7 @@ name = "Magic +3 Lightning Wand (1.0 prefix cap)"
 cost = 4.5
 rarity = "magic"
 [[buy_in_bases.initial_mods]]
-group = "LightningSpellLevel"
+group = "IncreaseSocketedGemLevel"
 side = "prefix"
 tier_max = 1
 
@@ -55,7 +55,7 @@ name = "Magic T1 Spell Dmg Wand"
 cost = 1.8
 rarity = "magic"
 [[buy_in_bases.initial_mods]]
-group = "SpellDamage"
+group = "WeaponCasterDamagePrefix"
 side = "prefix"
 tier_max = 1
 
@@ -64,7 +64,7 @@ name = "Fractured +3 Lightning Wand"
 cost = 24.0
 rarity = "rare"
 [[buy_in_bases.initial_mods]]
-group = "LightningSpellLevel"
+group = "IncreaseSocketedGemLevel"
 side = "prefix"
 tier_max = 1
 fractured = true
@@ -74,22 +74,22 @@ min_open_prefixes = 0
 min_open_suffixes = 0
 
 [[goal.all_of]]
-group = "LightningSpellLevel"
+group = "IncreaseSocketedGemLevel"
 side = "prefix"
 tier_max = 1
 
 [[goal.all_of]]
-group = "SpellDamage"
+group = "WeaponCasterDamagePrefix"
 side = "prefix"
 tier_max = 1
 
 [[goal.all_of]]
-group = "GainExtraLightning"
+group = "LightningDamage"
 side = "prefix"
 tier_max = 1
 
 [[goal.all_of]]
-group = "CastSpeed"
+group = "IncreasedCastSpeed"
 side = "suffix"
 tier_max = 1
 
