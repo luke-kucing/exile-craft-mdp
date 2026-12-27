@@ -3808,7 +3808,7 @@ fn compile_es_goal(
 
 /// Goal-aware state-space pruning: automatically disables crafting mechanics that are provably
 /// irrelevant or dominated for the current base & target mods (preventing 2x-9x state bloat!).
-fn prune_irrelevant_methods(
+pub(crate) fn prune_irrelevant_methods(
     spec: &mut CraftSpec,
     pool: &ModPool,
     dataset: &RepoeDataset,

@@ -21,7 +21,9 @@ use exile_craft_mdp::engine::mod_pool::{
     GREATER_ORB_ILVL_FLOOR, ModPool, PERFECT_ORB_ILVL_FLOOR,
 };
 use exile_craft_mdp::engine::state::CraftState;
+use exile_craft_mdp::service::CraftService;
 use exile_craft_mdp::solver::analytics::{analyze_policy, run_mechanic_ablation};
+use exile_craft_mdp::solver::benchmark::{format_bench_markdown, run_solver_benchmark};
 use exile_craft_mdp::solver::graph::{IndexedTransition, MdpGraph};
 use exile_craft_mdp::solver::policy_iteration::solve_policy_iteration;
 use exile_craft_mdp::solver::profiler::{profile_budget_policy, profile_stationary_policy};
@@ -168,6 +170,25 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
+
+    /// Run reproducible PoE2-CraftBench solver benchmark across strategies
+    BenchSolvers {
+        /// State cap for capped solver strategies
+        #[arg(long, default_value_t = 6000)]
+        cap: usize,
+
+        /// High state cap for the oracle baseline
+        #[arg(long, default_value_t = 30000)]
+        oracle_cap: usize,
+
+        /// Optional substring filter on benchmark case ID or label
+        #[arg(long)]
+        filter: Option<String>,
+
+        /// Optional output path for the JSON benchmark report
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -221,6 +242,34 @@ fn main() -> Result<()> {
         )?;
         if cli.json {
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        return Ok(());
+    }
+
+    // `bench-solvers` discovers live RePoE, prices, and presets automatically via CraftService.
+    if let Commands::BenchSolvers {
+        cap,
+        oracle_cap,
+        filter,
+        out,
+    } = cli.command
+    {
+        let svc = CraftService::new(CraftService::discover_root())?;
+        let report = run_solver_benchmark(&svc, cap, oracle_cap, filter.as_deref())?;
+        if let Some(out_path) = out {
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            fs::write(&out_path, serde_json::to_string_pretty(&report)?).with_context(|| {
+                format!("failed to write benchmark report to {}", out_path.display())
+            })?;
+        }
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print!("{}", format_bench_markdown(&report));
         }
         return Ok(());
     }
@@ -321,7 +370,9 @@ fn main() -> Result<()> {
                 .unwrap_or("craft");
             cmd_dump_rollouts(&dataset, &spec, spec_id, &prices, &out_dir, rollouts, seed, cli.json)
         }
-        Commands::SyncData { .. } => unreachable!("handled before RepoeDataset::load"),
+        Commands::SyncData { .. } | Commands::BenchSolvers { .. } => {
+            unreachable!("handled before RepoeDataset::load")
+        }
     }
 }
 
