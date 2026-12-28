@@ -2072,10 +2072,17 @@ impl CraftService {
                 action_cost = if action_cost > 0.0 { action_cost } else { base.cost };
                 summary_diff = format!("Restarted on fresh {}", base.name);
             } else if req.interactive_reveal
+                && !req.action_name.starts_with("Hold Unrevealed")
                 && (req.action_name.contains("Desecrate")
                     || req.action_name.contains("Ancient")
-                    || req.action_name.contains("Veiled"))
+                    || req.action_name.contains("Veiled")
+                    || req.action_name.starts_with("Reveal Unrevealed"))
             {
+                if req.action_name.starts_with("Reveal Unrevealed") {
+                    item.mods.retain(|m| {
+                        m.mod_id != "UnrevealedDesecratedBone" && m.mod_id != "UnrevealedAncientBone"
+                    });
+                }
                 let floor = if req.action_name.contains("Ancient") {
                     ANCIENT_BONE_ILVL_FLOOR
                 } else {
@@ -3267,10 +3274,14 @@ fn describe_state_structured(
     if st.has_bloodmark {
         status_flags.push("Unrevealed Bloodmark".to_string());
     }
-    if st.abyss_mark == 1 {
-        status_flags.push("Abyssal Mark (Prefix)".to_string());
-    } else if st.abyss_mark == 2 {
-        status_flags.push("Abyssal Mark (Suffix)".to_string());
+    match st.abyss_mark {
+        1 => status_flags.push("Abyssal Mark (Prefix)".to_string()),
+        2 => status_flags.push("Abyssal Mark (Suffix)".to_string()),
+        3 => status_flags.push("Unrevealed Desecrated Prefix".to_string()),
+        4 => status_flags.push("Unrevealed Desecrated Suffix".to_string()),
+        5 => status_flags.push("Unrevealed Ancient Prefix".to_string()),
+        6 => status_flags.push("Unrevealed Ancient Suffix".to_string()),
+        _ => {}
     }
     if st.locks & LOCK_PREFIXES != 0 {
         status_flags.push("Prefixes Locked".to_string());
@@ -3496,8 +3507,10 @@ fn extract_playbook(
     }
 
     let mut selected: Vec<usize> = Vec::new();
-    let per_milestone = (max_rows / (max_hits.max(1))).clamp(4, 6);
-    for hits in 0..max_hits {
+    let start_hits = pool.goal.goal_progress(&graph.states[graph.start_id]);
+    let phases_remaining = max_hits.saturating_sub(start_hits).max(1);
+    let per_milestone = (max_rows / phases_remaining).clamp(4, 6);
+    for hits in start_hits..max_hits {
         let mut group: Vec<usize> = reachable_order
             .iter()
             .copied()
@@ -4966,6 +4979,12 @@ fn default_sell_price_for_preset(id: &str, spec: &CraftSpec) -> f64 {
         2.5
     } else if id.contains("gemini_bow") {
         20.0
+    } else if id.contains("catalyst_ring") {
+        12.0
+    } else if id.contains("es_helmet") {
+        15.0
+    } else if id.contains("evasion_chest") {
+        18.0
     } else {
         ((spec.risk.budget.unwrap_or(10.0) * 1.4) * 100.0).round() / 100.0
     }

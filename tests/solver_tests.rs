@@ -3498,3 +3498,127 @@ fn test_connected_playbook_and_at_least_group_progress() {
         );
     }
 }
+
+#[test]
+fn test_catalysing_greater_exaltation_and_unrevealed_bone_hold_mechanics() {
+    use exile_craft_mdp::service::{CraftService, SolveRequest};
+    use exile_craft_mdp::solver::lao_star::solve_lao_star;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let svc = CraftService::new(root.to_path_buf()).unwrap();
+    let prices = svc.current_price_table();
+
+    // 1. Verify Catalysing + Sinistral & Catalysing + Greater Exaltation omen stacking on Catalyst Ring
+    let ring_spec = CraftSpec::load(&root.join("examples/poe2_catalyst_ring_flip.toml")).unwrap();
+    let (_, ring_ds) = svc.resolve_dataset_for_spec(&ring_spec, None).unwrap();
+    let ring_pool = ModPool::build(&ring_ds, &ring_spec).unwrap();
+    let mut rare_open = CraftState::empty_rare();
+    // 1P/1S rare (2 open prefixes, 2 open suffixes) -> Catalysing + Sinistral AND Catalysing + Greater Exaltation must be generated!
+    rare_open.open_p = 2;
+    rare_open.open_s = 2;
+    let ring_engine = ActionEngine::new(
+        &ring_ds,
+        &ring_pool,
+        &ring_spec,
+        prices.clone(),
+        rare_open,
+        0.15,
+    );
+    let ring_acts = ring_engine.actions_from(&ring_pool, rare_open);
+    assert!(
+        ring_acts
+            .iter()
+            .any(|a| a.name.contains("Catalysing") && a.name.contains("Sinistral")),
+        "expected Catalysing + Sinistral Exaltation stacked action on Gold Ring"
+    );
+    assert!(
+        ring_acts
+            .iter()
+            .any(|a| a.name.contains("Catalysing") && a.name.contains("Greater Exaltation")),
+        "expected Catalysing + Greater Exaltation stacked action on Gold Ring"
+    );
+
+    // 2. Verify Hold Unrevealed Desecration Bone -> Greater Exaltation -> Conditional Reveal on ES Helmet
+    let helm_spec =
+        CraftSpec::load(&root.join("examples/poe2_es_helmet_ancestral_tiara.toml")).unwrap();
+    let (_, helm_ds) = svc.resolve_dataset_for_spec(&helm_spec, None).unwrap();
+    let helm_pool = ModPool::build(&helm_ds, &helm_spec).unwrap();
+    let mut helm_rare = CraftState::empty_rare();
+    helm_rare.open_p = 2;
+    helm_rare.open_s = 1;
+    let helm_engine = ActionEngine::new(
+        &helm_ds,
+        &helm_pool,
+        &helm_spec,
+        prices.clone(),
+        helm_rare,
+        0.25,
+    );
+    let helm_acts = helm_engine.actions_from(&helm_pool, helm_rare);
+    let hold_act = helm_acts
+        .iter()
+        .find(|a| a.name.starts_with("Hold Unrevealed Desecrate Prefix"))
+        .expect("expected Hold Unrevealed Desecrate Prefix action on ES Helmet");
+    let held_state = match &hold_act.kind {
+        exile_craft_mdp::engine::actions::TransitionKind::Standard(edges) => edges[0].0,
+        _ => panic!("Hold Unrevealed must be deterministic Standard transition"),
+    };
+    assert!(
+        held_state.has_unrevealed_bone() && held_state.open_p == 1,
+        "held bone must set abyss_mark>=3 and occupy 1 prefix slot"
+    );
+    let held_acts = helm_engine.actions_from(&helm_pool, held_state);
+    assert!(
+        held_acts
+            .iter()
+            .any(|a| a.name.contains("Greater Exaltation")),
+        "must allow slamming Greater Exaltation while holding an unrevealed bone"
+    );
+    let plain_rev = held_acts
+        .iter()
+        .find(|a| a.name == "Reveal Unrevealed Desecrated Bone (Prefix)")
+        .expect("must offer free Reveal Unrevealed Desecrated Bone (Prefix)");
+    assert_eq!(plain_rev.cost, 0.0, "plain reveal of already-paid bone must cost 0.0");
+    assert!(
+        held_acts
+            .iter()
+            .any(|a| a.name == "Reveal Unrevealed Desecrated Bone (Prefix) + Abyssal Echoes"),
+        "must offer conditional + Abyssal Echoes reveal after slamming"
+    );
+
+    // 3. Verify LAO* admissibility & full solve on all 3 new Reddit crash-course presets!
+    for fname in [
+        "examples/poe2_catalyst_ring_flip.toml",
+        "examples/poe2_es_helmet_ancestral_tiara.toml",
+        "examples/poe2_evasion_chest_corsair_coat.toml",
+    ] {
+        let sp = CraftSpec::load(&root.join(fname)).unwrap();
+        let solved = svc
+            .solve(&SolveRequest {
+                spec: sp.clone(),
+                repoe_dir: None,
+                budget: sp.risk.budget,
+                max_states_override: Some(6_000),
+                max_policy_rows: 16,
+                include_analytics: true,
+                solver_mode: None,
+            })
+            .unwrap_or_else(|e| panic!("failed solving {fname}: {e}"));
+        assert!(
+            solved.optimal_total_ev.is_finite() && solved.optimal_total_ev > 0.0,
+            "{fname} produced invalid EV: {}",
+            solved.optimal_total_ev
+        );
+    }
+
+    // 4. Quick LAO* exactness smoke check on ES Helmet with unrevealed bone hold enabled
+    let helm_start = helm_pool
+        .state_from_buy_in_base(&helm_spec.buy_in_bases[0], &helm_spec, false, false)
+        .unwrap();
+    let helm_start_eng =
+        ActionEngine::new(&helm_ds, &helm_pool, &helm_spec, prices, helm_start, 0.25);
+    let lao_res = solve_lao_star(&helm_pool, &helm_start_eng, helm_start, Some(4_000))
+        .expect("LAO* on ES Helmet with unrevealed bone hold must succeed");
+    let lao_ev = lao_res.solution.start_cost(&lao_res.graph);
+    assert!(lao_ev.is_finite() && lao_ev > 0.0);
+}

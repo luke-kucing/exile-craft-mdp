@@ -657,6 +657,38 @@ impl HeuristicContext {
             }
             return 0.0;
         }
+        if state.has_unrevealed_bone() {
+            // Unrevealed bone was already paid for, so revealing at Well of Souls has cost 0
+            // and can satisfy at most 1 target on its side. Bound conservatively by crediting
+            // the single highest-value missing target on that side as free.
+            let side_mask = match state.unrevealed_bone_side() {
+                Some(AffixSide::Prefix) => pool.goal.prefix_target_mask,
+                Some(AffixSide::Suffix) => pool.goal.suffix_target_mask,
+                None => 0,
+            };
+            let missing_side = side_mask & !state.target_mask;
+            let mut best_h = self.h_direct(state, pool, spec);
+            for t in 0..pool.goal.targets.len() {
+                if (missing_side & (1 << t)) != 0 {
+                    let mut credited = state;
+                    credited.target_mask |= 1 << t;
+                    credited.abyss_mark = 0;
+                    let ch = if pool.goal.is_goal(&credited) {
+                        0.0
+                    } else {
+                        self.h_direct(credited, pool, spec)
+                    };
+                    if ch < best_h {
+                        best_h = ch;
+                    }
+                }
+            }
+            let mut h = best_h;
+            if self.restart_enabled && state != self.restart_state {
+                h = h.min(self.restart_cost + self.restart_h);
+            }
+            return h.max(0.0);
+        }
         let mut h = self.h_direct(state, pool, spec);
         if self.restart_enabled && state != self.restart_state {
             h = h.min(self.restart_cost + self.restart_h);
@@ -1252,6 +1284,12 @@ fn compute_slot_credit_lyapunov(
                     cost: base_cost + cat_omen_cost + qual_pct * unit_cat + sc,
                     p_max: p_cat,
                 });
+                if ge_enabled && ge_cost > 0.0 {
+                    rare_actions.push(ActionBound {
+                        cost: 0.5 * (base_cost + cat_omen_cost + ge_cost + qual_pct * unit_cat) + sc,
+                        p_max: p_cat,
+                    });
+                }
             }
         }
     }
@@ -1723,6 +1761,16 @@ fn build_poe2_action_bounds(
                     cost: base_cost + cat_omen_cost + qual_pct * unit_cat,
                     p_max: p_cat,
                 });
+                if ge_enabled && ge_cost > 0.0 {
+                    let mut p2_cat = [0.0f64; MAX_TARGETS];
+                    for t in 0..num_targets {
+                        p2_cat[t] = (1.0 - (1.0 - p_cat[t]).powi(2)).clamp(0.0, 1.0);
+                    }
+                    rare_actions.push(ActionBound {
+                        cost: base_cost + cat_omen_cost + ge_cost + qual_pct * unit_cat,
+                        p_max: p2_cat,
+                    });
+                }
             }
         }
     }

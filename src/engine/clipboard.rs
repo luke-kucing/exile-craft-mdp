@@ -610,7 +610,11 @@ pub fn abstract_concrete_item(
                 && cm.required_level >= t.min_required_level
         });
 
-        let is_low_ilvl = track_whittling && cm.required_level < pool.goal.whittle_threshold_ilvl;
+        let is_unrevealed_bone =
+            cm.mod_id == "UnrevealedDesecratedBone" || cm.mod_id == "UnrevealedAncientBone";
+        let is_low_ilvl = !is_unrevealed_bone
+            && track_whittling
+            && cm.required_level < pool.goal.whittle_threshold_ilvl;
 
         if let Some(t_idx) = matched_target {
             s.target_mask |= 1 << t_idx;
@@ -663,7 +667,15 @@ pub fn abstract_concrete_item(
                         AffixSide::Suffix => CraftedSlot::JunkSuffix { is_low_ilvl },
                     };
                 }
-                if cm.desecrated && s.desecrated == DesecratedSlot::None {
+                if cm.desecrated && is_unrevealed_bone && s.abyss_mark == 0 {
+                    let is_anc = cm.mod_id == "UnrevealedAncientBone";
+                    s.abyss_mark = match (cm.side, is_anc) {
+                        (AffixSide::Prefix, false) => 3,
+                        (AffixSide::Suffix, false) => 4,
+                        (AffixSide::Prefix, true) => 5,
+                        (AffixSide::Suffix, true) => 6,
+                    };
+                } else if cm.desecrated && s.desecrated == DesecratedSlot::None {
                     s.desecrated = match cm.side {
                         AffixSide::Prefix => DesecratedSlot::JunkPrefix { is_low_ilvl },
                         AffixSide::Suffix => DesecratedSlot::JunkSuffix { is_low_ilvl },

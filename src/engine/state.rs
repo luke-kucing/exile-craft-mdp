@@ -131,8 +131,11 @@ pub struct CraftState {
     pub mark_tier: u8,
     /// Whether an unrevealed PoE2 1.0.0 Bloodmark (max 1, suffix-only) occupies a suffix slot.
     pub has_bloodmark: bool,
-    /// `Mark of the Abyssal Lord` placeholder from `Essence of the Abyss` (`0`=none, `1`=Prefix, `2`=Suffix).
-    /// Counted within junk slots; deterministically replaced by the next Desecration bone!
+    /// Abyssal placeholder / unrevealed bone slot:
+    /// - `0` = none
+    /// - `1` / `2` = `Mark of the Abyssal Lord` (Prefix / Suffix, from `Essence of the Abyss`)
+    /// - `3` / `4` = Unrevealed Preserved Bone held in Prefix / Suffix (bone already paid; free Well of Souls reveal)
+    /// - `5` / `6` = Unrevealed Ancient Bone held in Prefix / Suffix (bone already paid; free Ancient reveal)
     pub abyss_mark: u8,
     /// Count of junk prefixes with `required_level < min_target_req_ilvl` (for PoE2 Whittling).
     pub junk_p_low: u8,
@@ -211,6 +214,25 @@ impl CraftState {
     #[inline]
     pub fn has_unrevealed_marks(&self) -> bool {
         self.forgemark_p > 0 || self.forgemark_s > 0 || self.has_bloodmark
+    }
+
+    #[inline]
+    pub fn has_unrevealed_bone(&self) -> bool {
+        self.abyss_mark >= 3
+    }
+
+    #[inline]
+    pub fn unrevealed_bone_side(&self) -> Option<AffixSide> {
+        match self.abyss_mark {
+            3 | 5 => Some(AffixSide::Prefix),
+            4 | 6 => Some(AffixSide::Suffix),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn unrevealed_bone_is_ancient(&self) -> bool {
+        matches!(self.abyss_mark, 5 | 6)
     }
 
     /// Number of modifiers eligible to be fractured by a Fracturing Orb in PoE2 1.0.0
@@ -338,13 +360,13 @@ impl CraftState {
         self.fractured.blocked_target_mask &= self.blocked_target_mask;
         if jp == 0 {
             self.blocked_target_mask &= !prefix_target_mask;
-            if self.abyss_mark == 1 {
+            if matches!(self.abyss_mark, 1 | 3 | 5) {
                 self.abyss_mark = 0;
             }
         }
         if js == 0 {
             self.blocked_target_mask &= !suffix_target_mask;
-            if self.abyss_mark == 2 {
+            if matches!(self.abyss_mark, 2 | 4 | 6) {
                 self.abyss_mark = 0;
             }
         }
@@ -436,10 +458,14 @@ impl CraftState {
         if self.has_bloodmark {
             extras.push("Bloodmark:S1".to_string());
         }
-        if self.abyss_mark == 1 {
-            extras.push("AbyssMark:P".to_string());
-        } else if self.abyss_mark == 2 {
-            extras.push("AbyssMark:S".to_string());
+        match self.abyss_mark {
+            1 => extras.push("AbyssMark:P".to_string()),
+            2 => extras.push("AbyssMark:S".to_string()),
+            3 => extras.push("UnrevBone:P".to_string()),
+            4 => extras.push("UnrevBone:S".to_string()),
+            5 => extras.push("UnrevAncBone:P".to_string()),
+            6 => extras.push("UnrevAncBone:S".to_string()),
+            _ => {}
         }
         if self.junk_p_low > 0 || self.junk_s_low > 0 {
             extras.push(format!("lowP:{} lowS:{}", self.junk_p_low, self.junk_s_low));

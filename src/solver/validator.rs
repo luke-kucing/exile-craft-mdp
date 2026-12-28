@@ -874,8 +874,57 @@ pub(crate) fn apply_concrete_action<R: Rng, S: std::hash::BuildHasher>(
         return true;
     }
 
-    // 9. Desecration / Ancient Desecration / Veiled Orb (including 6-mod swap & Abyssal Echoes)
-    if name.contains("Desecrate") || name.contains("Ancient") || name.contains("Veiled") {
+    // 8b. Hold Unrevealed Desecration Bone (occupies 1 open slot until revealed at Well of Souls)
+    if name.starts_with("Hold Unrevealed") {
+        let side = if name.contains("Prefix") {
+            AffixSide::Prefix
+        } else if name.contains("Suffix") {
+            AffixSide::Suffix
+        } else if count_side(item, AffixSide::Prefix) < pool.max_prefixes as usize {
+            AffixSide::Prefix
+        } else {
+            AffixSide::Suffix
+        };
+        let side_cap = if side == AffixSide::Prefix {
+            pool.max_prefixes as usize
+        } else {
+            pool.max_suffixes as usize
+        };
+        if count_side(item, side) < side_cap {
+            let is_anc = name.contains("Ancient");
+            let bone_id = if is_anc {
+                "UnrevealedAncientBone"
+            } else {
+                "UnrevealedDesecratedBone"
+            };
+            item.mods.push(ConcreteMod {
+                mod_id: bone_id.to_string(),
+                side,
+                primary_group: bone_id.to_string(),
+                groups: vec![bone_id.to_string()],
+                tier: 1,
+                required_level: 100,
+                tags: Vec::new(),
+                fractured: false,
+                crafted: false,
+                desecrated: true,
+            });
+            return true;
+        }
+        return false;
+    }
+
+    // 9. Desecration / Ancient Desecration / Veiled Orb / Reveal Unrevealed Bone
+    if name.contains("Desecrate")
+        || name.contains("Ancient")
+        || name.contains("Veiled")
+        || name.starts_with("Reveal Unrevealed")
+    {
+        if name.starts_with("Reveal Unrevealed") {
+            item.mods.retain(|m| {
+                m.mod_id != "UnrevealedDesecratedBone" && m.mod_id != "UnrevealedAncientBone"
+            });
+        }
         let floor = if name.contains("Ancient") {
             ANCIENT_BONE_ILVL_FLOOR
         } else {

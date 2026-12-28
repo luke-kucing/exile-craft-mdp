@@ -1,0 +1,104 @@
+# PoE2 1.0.0 Reddit Crash-Course Craft A: Catalyst Ring Flip
+# Buy 2-mod Magic (T1 Flat Phys + T2 Res) -> Greater Essence of Opulence ->
+# Flesh/Fire Catalyst 20% + Omen of Catalysing Exaltation + Sinistral / Greater Exaltation!
+game = "poe2"
+base_item = "Gold Ring"
+ilvl = 82
+
+enabled_methods = [
+  "transmute_augment",
+  "greater_transmute_augment",
+  "perfect_transmute_augment",
+  "regal",
+  "greater_regal",
+  "alchemy",
+  "normal_exalt",
+  "greater_exalt",
+  "perfect_exalt",
+  "greater_exaltation_omen",
+  "catalysing_exaltation",
+  "sinistral_dextral_omens",
+  "desecration",
+  "omen_of_abyssal_echoes",
+  "omen_of_light",
+  "essence",
+  "annul",
+  "normal_chaos",
+  "greater_chaos",
+  "restart_from_base",
+]
+
+essences = [
+  "Greater Essence of Opulence",
+  "Greater Essence of Insulation",
+  "Greater Essence of Thawing",
+  "Greater Essence of Grounding",
+]
+
+[[buy_in_bases]]
+name = "Magic T1 Flat Phys + T2 Fire Res Gold Ring"
+cost = 0.15
+rarity = "magic"
+[[buy_in_bases.initial_mods]]
+group = "PhysicalDamage"
+side = "prefix"
+tier_max = 1
+[[buy_in_bases.initial_mods]]
+group = "FireResistance"
+side = "suffix"
+tier_max = 2
+
+[[buy_in_bases]]
+name = "Clean Normal ilvl82 Gold Ring"
+cost = 0.05
+rarity = "normal"
+initial_mods = []
+
+[goal]
+min_open_prefixes = 0
+min_open_suffixes = 0
+
+[[goal.all_of]]
+group = "PhysicalDamage"
+side = "prefix"
+tier_max = 2
+
+[[goal.all_of]]
+group = "IncreasedLife"
+side = "prefix"
+tier_max = 2
+
+[[goal.at_least_groups]]
+k = 1
+[[goal.at_least_groups.of]]
+group = "ItemFoundRarityIncreasePrefix"
+side = "prefix"
+tier_max = 2
+[[goal.at_least_groups.of]]
+group = "ItemFoundRarityIncrease"
+side = "suffix"
+tier_max = 2
+
+[[goal.at_least_groups]]
+k = 1
+[[goal.at_least_groups.of]]
+group = "FireResistance"
+side = "suffix"
+tier_max = 2
+[[goal.at_least_groups.of]]
+group = "ColdResistance"
+side = "suffix"
+tier_max = 2
+[[goal.at_least_groups.of]]
+group = "LightningResistance"
+side = "suffix"
+tier_max = 2
+
+[risk]
+budget = 10.0
+budget_buckets = 100
+risk_aversion_lambda = 0.05
+monte_carlo_rollouts = 10000
+weight_sensitivity_pct = 15.0
+weight_sensitivity_trials = 0
+max_states = 8000

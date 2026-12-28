@@ -1060,7 +1060,10 @@ impl ActionEngine {
 
         // 3. Essences on Normal item: ONLY PoE1 Reroll Essences work on Normal items!
         // (In PoE2, Lesser/Normal/Greater Essences require Magic items, and Perfect Essences require Rare items.)
-        if !pool.is_tablet && self.spec.has_method(CraftingMethod::Essence) {
+        if !pool.is_tablet
+            && self.spec.has_method(CraftingMethod::Essence)
+            && !state.has_unrevealed_bone()
+        {
             for ess in &self.essences {
                 if ess.behavior != EssenceBehavior::Poe1Reroll {
                     continue;
@@ -1470,6 +1473,7 @@ impl ActionEngine {
 
             // PoE2 Omen of Catalysing Exaltation (Rings / Amulets / Jewels):
             // Consumes Catalyst quality (20% standard, 40% Breach Ring) to boost matching-tag weights!
+            // Stackable with Sinistral/Dextral Exaltation and/or Omen of Greater Exaltation (2 rolls boosted!).
             if self.game == GameMode::Poe2
                 && self.spec.has_method(CraftingMethod::CatalysingExaltation)
                 && is_catalysable(&pool.base.tags)
@@ -1480,48 +1484,182 @@ impl ActionEngine {
                     let is_breach_ring = pool.base.name.to_ascii_lowercase().contains("breach ring");
                     let qual_pct: f64 = if is_breach_ring { 40.0 } else { 20.0 };
                     let weight_mult = 1.0 + 0.15 * qual_pct; // 4.0x at 20%, 7.0x at 40% Breach Ring
-                    let target_tags: HashSet<String> = pool
+                    let target_tags_all: HashSet<String> = pool
                         .regular_families
                         .iter()
                         .filter(|f| f.target_index.is_some())
                         .flat_map(|f| f.mods.iter().flat_map(|m| m.tags.iter().cloned()))
                         .collect();
+                    let target_tags_p: HashSet<String> = pool
+                        .regular_families
+                        .iter()
+                        .filter(|f| f.target_index.is_some() && f.side == AffixSide::Prefix)
+                        .flat_map(|f| f.mods.iter().flat_map(|m| m.tags.iter().cloned()))
+                        .collect();
+                    let target_tags_s: HashSet<String> = pool
+                        .regular_families
+                        .iter()
+                        .filter(|f| f.target_index.is_some() && f.side == AffixSide::Suffix)
+                        .flat_map(|f| f.mods.iter().flat_map(|m| m.tags.iter().cloned()))
+                        .collect();
+
+                    let ge_enabled = self.spec.has_method(CraftingMethod::GreaterExaltationOmen);
+                    let ge_cost = self.prices.get_or("omen_greater_exaltation", 0.0);
+                    let sin_ex_cost = if has_omens {
+                        self.prices.get_or("omen_sinistral_exaltation", 0.0)
+                    } else {
+                        0.0
+                    };
+                    let dex_ex_cost = if has_omens {
+                        self.prices.get_or("omen_dextral_exaltation", 0.0)
+                    } else {
+                        0.0
+                    };
 
                     for &(cat_name, price_key, cat_tags) in POE2_CATALYSTS {
-                        if !cat_tags
+                        let matches_any = cat_tags
                             .iter()
-                            .any(|ct| target_tags.iter().any(|tt| tt.eq_ignore_ascii_case(ct)))
-                        {
+                            .any(|ct| target_tags_all.iter().any(|tt| tt.eq_ignore_ascii_case(ct)));
+                        if !matches_any {
                             continue;
                         }
                         let unit_cat = self.prices.get_or(price_key, 0.0);
                         if unit_cat <= 0.0 {
                             continue;
                         }
+                        let matches_p = cat_tags
+                            .iter()
+                            .any(|ct| target_tags_p.iter().any(|tt| tt.eq_ignore_ascii_case(ct)));
+                        let matches_s = cat_tags
+                            .iter()
+                            .any(|ct| target_tags_s.iter().any(|tt| tt.eq_ignore_ascii_case(ct)));
+
                         let total_cat_cost = base_cost + cat_omen_cost + qual_pct * unit_cat;
-                        let dist = pool.roll_distribution_catalysed(
-                            &state,
+                        if let Some(trans) = self.build_catalysed_exalt_transitions(
+                            pool,
+                            state,
                             None,
                             floor,
                             cat_tags,
                             weight_mult,
-                            self.track_whittling,
-                            self.track_homogenising,
-                        );
-                        if !dist.is_empty() {
-                            let raw: Vec<(CraftState, f64)> = dist
-                                .into_iter()
-                                .map(|(o, p)| (self.apply_roll_outcome(pool, state, o), p))
-                                .collect();
+                        ) {
                             actions.push(CraftAction {
                                 name: format!(
                                     "{label} + Catalysing ({cat_name} {}%)",
                                     qual_pct as u32
                                 ),
                                 cost: total_cat_cost,
-                                kind: TransitionKind::Standard(normalize_transitions(raw)),
+                                kind: TransitionKind::Standard(trans),
                                 is_reset: false,
                             });
+                        }
+
+                        // Stack Catalysing + Sinistral / Dextral Exaltation (when both sides open & side has matching target!)
+                        if has_omens && open_p_cap > 0 && open_s_cap > 0 {
+                            if sin_ex_cost > 0.0
+                                && matches_p
+                                && let Some(trans_p) = self.build_catalysed_exalt_transitions(
+                                    pool,
+                                    state,
+                                    Some(AffixSide::Prefix),
+                                    floor,
+                                    cat_tags,
+                                    weight_mult,
+                                )
+                            {
+                                actions.push(CraftAction {
+                                    name: format!(
+                                        "{label} + Catalysing ({cat_name} {}%) + Sinistral",
+                                        qual_pct as u32
+                                    ),
+                                    cost: total_cat_cost + sin_ex_cost,
+                                    kind: TransitionKind::Standard(trans_p),
+                                    is_reset: false,
+                                });
+                            }
+                            if dex_ex_cost > 0.0
+                                && matches_s
+                                && let Some(trans_s) = self.build_catalysed_exalt_transitions(
+                                    pool,
+                                    state,
+                                    Some(AffixSide::Suffix),
+                                    floor,
+                                    cat_tags,
+                                    weight_mult,
+                                )
+                            {
+                                actions.push(CraftAction {
+                                    name: format!(
+                                        "{label} + Catalysing ({cat_name} {}%) + Dextral",
+                                        qual_pct as u32
+                                    ),
+                                    cost: total_cat_cost + dex_ex_cost,
+                                    kind: TransitionKind::Standard(trans_s),
+                                    is_reset: false,
+                                });
+                            }
+                        }
+
+                        // Stack Catalysing + Omen of Greater Exaltation (boosts BOTH rolls from 1 catalyst!)
+                        if ge_enabled && ge_cost > 0.0 && (open_p_cap + open_s_cap) >= 2 {
+                            if let Some(trans2) = self.build_double_catalysed_exalt_transitions(
+                                pool,
+                                state,
+                                None,
+                                floor,
+                                cat_tags,
+                                weight_mult,
+                            ) {
+                                actions.push(CraftAction {
+                                    name: format!(
+                                        "{label} + Catalysing ({cat_name} {}%) + Greater Exaltation",
+                                        qual_pct as u32
+                                    ),
+                                    cost: total_cat_cost + ge_cost,
+                                    kind: TransitionKind::Standard(trans2),
+                                    is_reset: false,
+                                });
+                            }
+                            if has_omens && sin_ex_cost > 0.0 && open_p_cap >= 2 && open_s_cap > 0 && matches_p {
+                                if let Some(trans2p) = self.build_double_catalysed_exalt_transitions(
+                                    pool,
+                                    state,
+                                    Some(AffixSide::Prefix),
+                                    floor,
+                                    cat_tags,
+                                    weight_mult,
+                                ) {
+                                    actions.push(CraftAction {
+                                        name: format!(
+                                            "{label} + Catalysing ({cat_name} {}%) + Greater Exaltation + Sinistral",
+                                            qual_pct as u32
+                                        ),
+                                        cost: total_cat_cost + ge_cost + sin_ex_cost,
+                                        kind: TransitionKind::Standard(trans2p),
+                                        is_reset: false,
+                                    });
+                                }
+                            }
+                            if has_omens && dex_ex_cost > 0.0 && open_s_cap >= 2 && open_p_cap > 0 && matches_s {
+                                if let Some(trans2s) = self.build_double_catalysed_exalt_transitions(
+                                    pool,
+                                    state,
+                                    Some(AffixSide::Suffix),
+                                    floor,
+                                    cat_tags,
+                                    weight_mult,
+                                ) {
+                                    actions.push(CraftAction {
+                                        name: format!(
+                                            "{label} + Catalysing ({cat_name} {}%) + Greater Exaltation + Dextral",
+                                            qual_pct as u32
+                                        ),
+                                        cost: total_cat_cost + ge_cost + dex_ex_cost,
+                                        kind: TransitionKind::Standard(trans2s),
+                                        is_reset: false,
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -1558,9 +1696,12 @@ impl ActionEngine {
         }
 
         // --- 2. Orb of Annulment (+/- Sinistral/Dextral, + Omen of Light!) ---
-        // Dominance pruning: never Annul while holding unrevealed Forgemarks/Bloodmark (apply marks
-        // AFTER finishing Annul/Chaos so we don't multiply the Rare state graph 18x!).
-        if self.spec.has_method(CraftingMethod::Annul) && !state.has_unrevealed_marks() {
+        // Dominance pruning: never Annul while holding unrevealed Forgemarks/Bloodmark/Unrevealed Bone
+        // (reveal or finish slamming first to avoid multiplying the state graph).
+        if self.spec.has_method(CraftingMethod::Annul)
+            && !state.has_unrevealed_marks()
+            && !state.has_unrevealed_bone()
+        {
             let annul_cost = self.prices.get_or("orb_of_annulment", 0.0);
             if annul_cost > 0.0 {
                 // Omen of Light + Annul: 100% deterministically removes ONLY the Desecrated mod!
@@ -1608,8 +1749,11 @@ impl ActionEngine {
         }
 
         // --- 3. Chaos Orbs ---
-        // Dominance pruning: never Chaos/Whittle while holding unrevealed Forgemarks/Bloodmark.
-        if self.game == GameMode::Poe2 && !state.has_unrevealed_marks() {
+        // Dominance pruning: never Chaos/Whittle while holding unrevealed Forgemarks/Bloodmark/Bone.
+        if self.game == GameMode::Poe2
+            && !state.has_unrevealed_marks()
+            && !state.has_unrevealed_bone()
+        {
             let chaos_tiers: &[(CraftingMethod, &str, &str, u32)] = &[
                 (CraftingMethod::NormalChaos, "Chaos Orb", "chaos_orb", 0),
                 (
@@ -2231,10 +2375,63 @@ impl ActionEngine {
                 }
             }
 
-            // Special Path A: Item holds `Mark of the Abyssal Lord` from `Essence of the Abyss`!
-            // Desecration 100% deterministically removes the Mark and replaces it with an elevated
-            // Desecrated 3-choice reveal on that exact side (no Omen of Light / no 6-mod RNG needed!).
-            if state.abyss_mark != 0 {
+            // Special Path A1: Item holds an UNREVEALED Desecration Bone (`abyss_mark ∈ {3,4,5,6}`)!
+            // Bone was already paid for earlier (e.g. held while slamming Greater Exaltation), so
+            // revealing at the Well of Souls now costs 0 (plain) or `echo_cost` (+ Abyssal Echoes)!
+            if state.has_unrevealed_bone() {
+                let bone_side = state.unrevealed_bone_side().unwrap_or(AffixSide::Prefix);
+                let bone_floor = if state.unrevealed_bone_is_ancient() {
+                    ANCIENT_BONE_ILVL_FLOOR
+                } else {
+                    0
+                };
+                let mut cleared = state;
+                cleared.abyss_mark = 0;
+                match bone_side {
+                    AffixSide::Prefix => cleared.open_p = (cleared.open_p + 1).min(3),
+                    AffixSide::Suffix => cleared.open_s = (cleared.open_s + 1).min(3),
+                }
+                let cleared = cleared.canonicalize(
+                    pool.goal.prefix_target_mask,
+                    pool.goal.suffix_target_mask,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                let side_lbl = match bone_side {
+                    AffixSide::Prefix => "Prefix",
+                    AffixSide::Suffix => "Suffix",
+                };
+                let tier_lbl = if bone_floor > 0 {
+                    "Ancient Bone"
+                } else {
+                    "Desecrated Bone"
+                };
+                let draws = pool.reveal_3_distribution_abstract_with_floor(
+                    &cleared,
+                    bone_side,
+                    bone_floor,
+                    self.track_whittling,
+                    self.track_homogenising,
+                );
+                if !draws.is_empty() {
+                    let mapped = self.map_reveal_draws(pool, cleared, draws);
+                    let lbl = format!("Reveal Unrevealed {tier_lbl} ({side_lbl})");
+                    actions.push(CraftAction {
+                        name: lbl.clone(),
+                        cost: 0.0,
+                        kind: TransitionKind::ChoiceReveal(mapped.clone()),
+                        is_reset: false,
+                    });
+                    if echo_enabled && echo_cost > 0.0 {
+                        actions.push(CraftAction {
+                            name: format!("{lbl} + Abyssal Echoes"),
+                            cost: echo_cost,
+                            kind: TransitionKind::ChoiceRevealWithReroll(mapped),
+                            is_reset: false,
+                        });
+                    }
+                }
+            } else if state.abyss_mark != 0 {
                 let mark_side = if state.abyss_mark == 1 {
                     AffixSide::Prefix
                 } else {
@@ -2339,6 +2536,62 @@ impl ActionEngine {
                                 name: format!("{base_name} + Abyssal Echoes"),
                                 cost: base_c + echo_cost,
                                 kind: TransitionKind::ChoiceRevealWithReroll(mapped),
+                                is_reset: false,
+                            });
+                        }
+
+                        // Delayed Unrevealed Bone Hold: apply bone NOW without unveiling so the
+                        // crafter can Exalt / Greater Exaltation open slots first, then decide
+                        // conditionally whether to spend Abyssal Echoes, reveal plain, or Hide/Abandon!
+                        // Dominance guard: only useful when >= 1 OTHER open slot remains AND conditional
+                        // payoff mechanics (Echoes / Greater Exaltation / Forgemarks) are enabled.
+                        let side_has_missing_target = match side {
+                            AffixSide::Prefix => {
+                                (pool.goal.prefix_target_mask & !state.target_mask) != 0
+                            }
+                            AffixSide::Suffix => {
+                                (pool.goal.suffix_target_mask & !state.target_mask) != 0
+                            }
+                        };
+                        // Dominance proof: with single-mod Exalts, Exalting first and conditionally
+                        // buying the Bone (+ Echoes) second strictly dominates holding an unrevealed
+                        // bone (same mod pools, saves bone cost on bricks). Holding an unrevealed bone
+                        // is strictly useful ONLY when `Omen of Greater Exaltation` is enabled (it
+                        // reserves an affix slot on `side` before the 2-mod slam and lets the crafter
+                        // inspect both slam hits before deciding whether to pay for Abyssal Echoes).
+                        let allow_delayed_hold = bone_floor == 0
+                            && (open_p_cap + open_s_cap) >= 2
+                            && side_has_missing_target
+                            && self.spec.has_method(CraftingMethod::GreaterExaltationOmen);
+                        if allow_delayed_hold {
+                            let mut held = state;
+                            match side {
+                                AffixSide::Prefix => {
+                                    held.open_p = held.open_p.saturating_sub(1);
+                                    held.abyss_mark = if bone_floor > 0 { 5 } else { 3 };
+                                }
+                                AffixSide::Suffix => {
+                                    held.open_s = held.open_s.saturating_sub(1);
+                                    held.abyss_mark = if bone_floor > 0 { 6 } else { 4 };
+                                }
+                            }
+                            let held = held.canonicalize(
+                                pool.goal.prefix_target_mask,
+                                pool.goal.suffix_target_mask,
+                                self.track_whittling,
+                                self.track_homogenising,
+                            );
+                            let hold_name = if other_open == 0 {
+                                format!("Hold Unrevealed {desec_prefix} {side_label}")
+                            } else {
+                                format!(
+                                    "Hold Unrevealed {desec_prefix} {side_label} + {necro_label}"
+                                )
+                            };
+                            actions.push(CraftAction {
+                                name: hold_name,
+                                cost: base_c,
+                                kind: TransitionKind::Standard(vec![(held, 1.0)]),
                                 is_reset: false,
                             });
                         }
@@ -2523,7 +2776,10 @@ impl ActionEngine {
         //   then add the guaranteed Essence modifier! Steerable via Omen of Sinistral/Dextral Crystallisation.
         // - PoE2 Lesser/Normal/Greater Essences: CANNOT be used on Rare items (Magic -> Rare only!).
         // - PoE1 Essences: wipe unlocked mods and roll guaranteed mod + 3 random mods.
-        if !pool.is_tablet && self.spec.has_method(CraftingMethod::Essence) {
+        if !pool.is_tablet
+            && self.spec.has_method(CraftingMethod::Essence)
+            && !state.has_unrevealed_bone()
+        {
             let has_cryst = self.game == GameMode::Poe2
                 && self.spec.has_method(CraftingMethod::CrystallisationOmens);
             let sin_cryst = self.prices.get_or("omen_sinistral_crystallisation", 0.0);
@@ -2945,6 +3201,75 @@ impl ActionEngine {
 
     /// Exact 2-mod Exalt transitions for PoE2 `Omen of Greater Exaltation`
     /// (when `homog_tags` is `Some`, BOTH rolls check against the pre-slam baseline tags!).
+    fn build_catalysed_exalt_transitions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        side: Option<AffixSide>,
+        orb_floor: u32,
+        cat_tags: &[&str],
+        weight_mult: f64,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        let dist = pool.roll_distribution_catalysed(
+            &state,
+            side,
+            orb_floor,
+            cat_tags,
+            weight_mult,
+            self.track_whittling,
+            self.track_homogenising,
+        );
+        if dist.is_empty() {
+            return None;
+        }
+        let raw: Vec<(CraftState, f64)> = dist
+            .into_iter()
+            .map(|(o, p)| (self.apply_roll_outcome(pool, state, o), p))
+            .collect();
+        Some(normalize_transitions(raw))
+    }
+
+    fn build_double_catalysed_exalt_transitions(
+        &self,
+        pool: &ModPool,
+        state: CraftState,
+        side: Option<AffixSide>,
+        orb_floor: u32,
+        cat_tags: &[&str],
+        weight_mult: f64,
+    ) -> Option<Vec<(CraftState, f64)>> {
+        let first = self.build_catalysed_exalt_transitions(
+            pool,
+            state,
+            side,
+            orb_floor,
+            cat_tags,
+            weight_mult,
+        )?;
+        let mut combined: HashMap<CraftState, f64> = HashMap::new();
+        for (mid, p1) in first {
+            if let Some(second) = self.build_catalysed_exalt_transitions(
+                pool,
+                mid,
+                side,
+                orb_floor,
+                cat_tags,
+                weight_mult,
+            ) {
+                for (fin, p2) in second {
+                    *combined.entry(fin).or_insert(0.0) += p1 * p2;
+                }
+            } else {
+                *combined.entry(mid).or_insert(0.0) += p1;
+            }
+        }
+        if combined.is_empty() {
+            None
+        } else {
+            Some(normalize_transitions(combined.into_iter().collect()))
+        }
+    }
+
     fn build_double_exalt_transitions(
         &self,
         pool: &ModPool,

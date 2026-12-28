@@ -871,10 +871,14 @@ fn describe_state_structured(
     if st.has_bloodmark {
         status_flags.push("Unrevealed Bloodmark".to_string());
     }
-    if st.abyss_mark == 1 {
-        status_flags.push("Abyssal Mark (Prefix)".to_string());
-    } else if st.abyss_mark == 2 {
-        status_flags.push("Abyssal Mark (Suffix)".to_string());
+    match st.abyss_mark {
+        1 => status_flags.push("Abyssal Mark (Prefix)".to_string()),
+        2 => status_flags.push("Abyssal Mark (Suffix)".to_string()),
+        3 => status_flags.push("Unrevealed Desecrated Prefix".to_string()),
+        4 => status_flags.push("Unrevealed Desecrated Suffix".to_string()),
+        5 => status_flags.push("Unrevealed Ancient Prefix".to_string()),
+        6 => status_flags.push("Unrevealed Ancient Suffix".to_string()),
+        _ => {}
     }
     if st.locks & LOCK_PREFIXES != 0 {
         status_flags.push("Prefixes Locked".to_string());
@@ -1099,8 +1103,10 @@ fn extract_playbook(
     }
 
     let mut selected: Vec<usize> = Vec::new();
-    let per_milestone = (max_rows / (max_hits.max(1))).clamp(4, 6);
-    for hits in 0..max_hits {
+    let start_hits = pool.goal.goal_progress(&graph.states[graph.start_id]);
+    let phases_remaining = max_hits.saturating_sub(start_hits).max(1);
+    let per_milestone = (max_rows / phases_remaining).clamp(4, 6);
+    for hits in start_hits..max_hits {
         let mut group: Vec<usize> = reachable_order
             .iter()
             .copied()
