@@ -43,8 +43,9 @@ use rustc_hash::FxHashMap;
 use crate::data::repoe::{PriceTable, RepoeDataset};
 use crate::data::spec::{CraftSpec, CraftingMethod, GameMode};
 use crate::engine::actions::{
-    ActionEngine, CraftAction, POE2_CATALYSTS, ancient_bone_price_key, forgemark_price_key,
-    is_catalysable, is_weapon_or_jewellery, preserved_bone_price_key, sanguar_for_base,
+    ActionEngine, CraftAction, POE2_CATALYSTS, ancient_bone_price_key, catalyst_unit_price,
+    forgemark_price_key, is_catalysable, is_weapon_or_jewellery, preserved_bone_price_key,
+    sanguar_for_base,
 };
 use crate::engine::mod_pool::ModPool;
 use crate::engine::state::{CraftState, CraftedSlot, DesecratedSlot};
@@ -459,10 +460,11 @@ fn exact_method_min_cost(
                 return 0.0;
             }
             let is_breach_ring = pool.base.name.to_ascii_lowercase().contains("breach ring");
+            let is_jewel = pool.base.tags.iter().any(|t| t == "jewel");
             let qual_pct = if is_breach_ring { 40.0 } else { 20.0 };
             let min_cat = POE2_CATALYSTS
                 .iter()
-                .map(|&(_, key, _)| prices.get_or(key, 0.0))
+                .map(|&(name, key, _)| catalyst_unit_price(prices, name, key, is_jewel))
                 .filter(|&c| c > 0.0)
                 .fold(f64::INFINITY, f64::min);
             if min_cat.is_finite() {

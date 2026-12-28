@@ -1482,6 +1482,7 @@ impl ActionEngine {
                 let cat_omen_cost = self.prices.get_or("omen_catalysing_exaltation", 0.0);
                 if cat_omen_cost > 0.0 {
                     let is_breach_ring = pool.base.name.to_ascii_lowercase().contains("breach ring");
+                    let is_jewel = pool.base.tags.iter().any(|t| t == "jewel");
                     let qual_pct: f64 = if is_breach_ring { 40.0 } else { 20.0 };
                     let weight_mult = 1.0 + 0.15 * qual_pct; // 4.0x at 20%, 7.0x at 40% Breach Ring
                     let target_tags_all: HashSet<String> = pool
@@ -1523,10 +1524,15 @@ impl ActionEngine {
                         if !matches_any {
                             continue;
                         }
-                        let unit_cat = self.prices.get_or(price_key, 0.0);
+                        let unit_cat = catalyst_unit_price(&self.prices, cat_name, price_key, is_jewel);
                         if unit_cat <= 0.0 {
                             continue;
                         }
+                        let cat_label = if is_jewel {
+                            format!("Refined {cat_name}")
+                        } else {
+                            cat_name.to_string()
+                        };
                         let matches_p = cat_tags
                             .iter()
                             .any(|ct| target_tags_p.iter().any(|tt| tt.eq_ignore_ascii_case(ct)));
@@ -1545,7 +1551,7 @@ impl ActionEngine {
                         ) {
                             actions.push(CraftAction {
                                 name: format!(
-                                    "{label} + Catalysing ({cat_name} {}%)",
+                                    "{label} + Catalysing ({cat_label} {}%)",
                                     qual_pct as u32
                                 ),
                                 cost: total_cat_cost,
@@ -1569,7 +1575,7 @@ impl ActionEngine {
                             {
                                 actions.push(CraftAction {
                                     name: format!(
-                                        "{label} + Catalysing ({cat_name} {}%) + Sinistral",
+                                        "{label} + Catalysing ({cat_label} {}%) + Sinistral",
                                         qual_pct as u32
                                     ),
                                     cost: total_cat_cost + sin_ex_cost,
@@ -1590,7 +1596,7 @@ impl ActionEngine {
                             {
                                 actions.push(CraftAction {
                                     name: format!(
-                                        "{label} + Catalysing ({cat_name} {}%) + Dextral",
+                                        "{label} + Catalysing ({cat_label} {}%) + Dextral",
                                         qual_pct as u32
                                     ),
                                     cost: total_cat_cost + dex_ex_cost,
@@ -1612,7 +1618,7 @@ impl ActionEngine {
                             ) {
                                 actions.push(CraftAction {
                                     name: format!(
-                                        "{label} + Catalysing ({cat_name} {}%) + Greater Exaltation",
+                                        "{label} + Catalysing ({cat_label} {}%) + Greater Exaltation",
                                         qual_pct as u32
                                     ),
                                     cost: total_cat_cost + ge_cost,
@@ -1631,7 +1637,7 @@ impl ActionEngine {
                                 ) {
                                     actions.push(CraftAction {
                                         name: format!(
-                                            "{label} + Catalysing ({cat_name} {}%) + Greater Exaltation + Sinistral",
+                                            "{label} + Catalysing ({cat_label} {}%) + Greater Exaltation + Sinistral",
                                             qual_pct as u32
                                         ),
                                         cost: total_cat_cost + ge_cost + sin_ex_cost,
@@ -1651,7 +1657,7 @@ impl ActionEngine {
                                 ) {
                                     actions.push(CraftAction {
                                         name: format!(
-                                            "{label} + Catalysing ({cat_name} {}%) + Greater Exaltation + Dextral",
+                                            "{label} + Catalysing ({cat_label} {}%) + Greater Exaltation + Dextral",
                                             qual_pct as u32
                                         ),
                                         cost: total_cat_cost + ge_cost + dex_ex_cost,
@@ -4026,6 +4032,26 @@ pub const POE2_CATALYSTS: &[(&str, &str, &[&str])] = &[
     ("Chayula", "catalyst_chayula", &["chaos", "chaos_damage"]),
     ("Uul-Netol", "catalyst_uul_netol", &["physical"]),
 ];
+
+pub fn catalyst_unit_price(
+    prices: &PriceTable,
+    cat_name: &str,
+    price_key: &str,
+    is_jewel: bool,
+) -> f64 {
+    if is_jewel {
+        // PoE2 1.0 Jewels use Refined Catalysts (`Refined Flesh Catalyst`, `Refined Xoph's Catalyst`, etc.)
+        let refined_key = match cat_name {
+            "Xoph" | "Tul" | "Esh" | "Chayula" | "Uul-Netol" => {
+                format!("Refined {cat_name}'s Catalyst")
+            }
+            _ => format!("Refined {cat_name} Catalyst"),
+        };
+        prices.get_or(&refined_key, 0.0)
+    } else {
+        prices.get_or(price_key, 0.0)
+    }
+}
 
 pub fn is_catalysable(tags: &[String]) -> bool {
     tags.iter()

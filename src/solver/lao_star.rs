@@ -10,8 +10,8 @@ use crate::data::repoe::{AffixSide, EssenceBehavior};
 use crate::data::spec::{CraftSpec, CraftingMethod, GameMode, ItemRarity};
 use crate::engine::actions::{
     ActionEngine, CraftAction, POE2_CATALYSTS, TransitionKind, ancient_bone_price_key,
-    bloodvial_for_base, forgemark_price_key, is_catalysable, is_weapon_or_jewellery,
-    preserved_bone_price_key, sanguar_for_base,
+    bloodvial_for_base, catalyst_unit_price, forgemark_price_key, is_catalysable,
+    is_weapon_or_jewellery, preserved_bone_price_key, sanguar_for_base,
 };
 use crate::engine::mod_pool::{
     ANCIENT_BONE_ILVL_FLOOR, BLOODVIAL_ILVL_FLOOR, GREATER_ORB_ILVL_FLOOR,
@@ -1272,10 +1272,11 @@ fn compute_slot_credit_lyapunov(
         }
         if cat_enabled && cat_omen_cost > 0.0 {
             let is_breach_ring = pool.base.name.to_ascii_lowercase().contains("breach ring");
+            let is_jewel = pool.base.tags.iter().any(|t| t == "jewel");
             let qual_pct = if is_breach_ring { 40.0 } else { 20.0 };
             let weight_mult = 1.0 + 0.15 * qual_pct;
-            for &(_, cat_key, cat_tags) in POE2_CATALYSTS {
-                let unit_cat = prices.get_or(cat_key, 0.0);
+            for &(cat_name, cat_key, cat_tags) in POE2_CATALYSTS {
+                let unit_cat = catalyst_unit_price(prices, cat_name, cat_key, is_jewel);
                 if unit_cat <= 0.0 {
                     continue;
                 }
@@ -1749,10 +1750,11 @@ fn build_poe2_action_bounds(
         }
         if cat_enabled && cat_omen_cost > 0.0 {
             let is_breach_ring = pool.base.name.to_ascii_lowercase().contains("breach ring");
+            let is_jewel = pool.base.tags.iter().any(|t| t == "jewel");
             let qual_pct = if is_breach_ring { 40.0 } else { 20.0 };
             let weight_mult = 1.0 + 0.15 * qual_pct;
-            for &(_, cat_key, cat_tags) in POE2_CATALYSTS {
-                let unit_cat = prices.get_or(cat_key, 0.0);
+            for &(cat_name, cat_key, cat_tags) in POE2_CATALYSTS {
+                let unit_cat = catalyst_unit_price(prices, cat_name, cat_key, is_jewel);
                 if unit_cat <= 0.0 {
                     continue;
                 }
