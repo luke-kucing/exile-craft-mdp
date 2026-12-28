@@ -85,7 +85,9 @@ impl ModPool {
     /// Build a complete `ModPool` from a loaded RePoE dataset and a `CraftSpec`.
     pub fn build(dataset: &RepoeDataset, spec: &CraftSpec) -> Result<Self> {
         let base = dataset.find_base(&spec.base_item)?.clone();
-        let all_mods = dataset.mods_for_base(&base, spec.ilvl, true);
+        let mut all_mods = dataset.mods_for_base(&base, spec.ilvl, true);
+        // Deterministic ordering guarantees bit-for-bit reproducible concrete rollouts and benchmarks.
+        all_mods.sort_by(|a, b| a.id.cmp(&b.id));
         if all_mods.is_empty() {
             return Err(anyhow!(
                 "no eligible mods found for base '{}' at ilvl {}",

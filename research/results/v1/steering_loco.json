@@ -1,0 +1,115 @@
+{
+  "generated_at_unix": 1798500716,
+  "model_path": "data/models/action_steering_v1.json",
+  "model_bytes": 34923,
+  "cap": 6000,
+  "max_groups_per_craft": 1500,
+  "crafts_collected": [
+    "poe2_gloves_haunted_katla",
+    "poe2_ritual_tablet_rerolls",
+    "poe2_vile_robe_es",
+    "poe2_siphoning_wand_1_0",
+    "poe2_gemini_bow_phys_full_repoe",
+    "poe2_solar_amulet_3skills_spirit",
+    "goal_800_pdps_mace",
+    "goal_ring_life_rarity_res"
+  ],
+  "total_groups": 10590,
+  "loco_folds": [
+    {
+      "craft_id": "poe2_gloves_haunted_katla",
+      "heldout_groups": 1440,
+      "top1_recall": 0.4444444444444444,
+      "top3_recall": 0.7347222222222223,
+      "top6_recall": 0.90625,
+      "top8_recall": 1.0,
+      "mean_opt_rank": 2.654861111111111,
+      "train_ms": 10185.834958
+    },
+    {
+      "craft_id": "poe2_ritual_tablet_rerolls",
+      "heldout_groups": 150,
+      "top1_recall": 0.5666666666666667,
+      "top3_recall": 0.96,
+      "top6_recall": 1.0,
+      "top8_recall": 1.0,
+      "mean_opt_rank": 1.7,
+      "train_ms": 12675.856
+    },
+    {
+      "craft_id": "poe2_vile_robe_es",
+      "heldout_groups": 1500,
+      "top1_recall": 0.634,
+      "top3_recall": 0.8306666666666667,
+      "top6_recall": 0.9786666666666667,
+      "top8_recall": 0.996,
+      "mean_opt_rank": 1.9393333333333334,
+      "train_ms": 10583.738500000001
+    },
+    {
+      "craft_id": "poe2_siphoning_wand_1_0",
+      "heldout_groups": 1500,
+      "top1_recall": 0.25533333333333336,
+      "top3_recall": 0.4206666666666667,
+      "top6_recall": 0.714,
+      "top8_recall": 0.854,
+      "mean_opt_rank": 5.161333333333333,
+      "train_ms": 10318.500875
+    },
+    {
+      "craft_id": "poe2_gemini_bow_phys_full_repoe",
+      "heldout_groups": 1500,
+      "top1_recall": 0.218,
+      "top3_recall": 0.6006666666666667,
+      "top6_recall": 0.8393333333333334,
+      "top8_recall": 0.9226666666666666,
+      "mean_opt_rank": 3.788,
+      "train_ms": 11243.066666
+    },
+    {
+      "craft_id": "poe2_solar_amulet_3skills_spirit",
+      "heldout_groups": 1500,
+      "top1_recall": 0.16133333333333333,
+      "top3_recall": 0.36866666666666664,
+      "top6_recall": 0.674,
+      "top8_recall": 0.8473333333333334,
+      "mean_opt_rank": 5.104666666666667,
+      "train_ms": 10827.149792
+    },
+    {
+      "craft_id": "goal_800_pdps_mace",
+      "heldout_groups": 1500,
+      "top1_recall": 0.616,
+      "top3_recall": 0.8593333333333333,
+      "top6_recall": 0.9906666666666667,
+      "top8_recall": 1.0,
+      "mean_opt_rank": 1.8933333333333333,
+      "train_ms": 11476.9005
+    },
+    {
+      "craft_id": "goal_ring_life_rarity_res",
+      "heldout_groups": 1500,
+      "top1_recall": 0.556,
+      "top3_recall": 0.8386666666666667,
+      "top6_recall": 0.9833333333333333,
+      "top8_recall": 0.998,
+      "mean_opt_rank": 2.056,
+      "train_ms": 12154.737792
+    }
+  ],
+  "loco_mean_top1": 0.43147222222222226,
+  "loco_mean_top3": 0.701673611111111,
+  "loco_mean_top6": 0.8857812500000001,
+  "loco_mean_top8": 0.95225,
+  "loco_mean_opt_rank": 3.0371909722222226,
+  "final_metrics": {
+    "train_groups": 10590,
+    "val_groups": 0,
+    "top1_recall": 0.5878186968838527,
+    "top3_recall": 0.8402266288951842,
+    "top6_recall": 0.9575070821529745,
+    "top8_recall": 0.9867799811142587,
+    "mean_opt_rank": 2.1101038715769596,
+    "train_ms": 11192.048625
+  }
+}

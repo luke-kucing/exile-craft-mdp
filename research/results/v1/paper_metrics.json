@@ -1,0 +1,658 @@
+{
+  "parquet_sizes": {
+    "crafts": {
+      "csv_mb": 0.0,
+      "parquet_mb": 0.0
+    },
+    "currency_prices": {
+      "csv_mb": 0.09,
+      "parquet_mb": 0.01
+    },
+    "mdp_rollouts": {
+      "csv_mb": 261.76,
+      "parquet_mb": 47.4
+    },
+    "rollout_mods": {
+      "csv_mb": 536.7,
+      "parquet_mb": 59.04
+    }
+  },
+  "kumo_table_counts": {
+    "crafts": 8,
+    "currency_prices": 1632,
+    "mdp_rollouts": 1956327,
+    "rollout_mods": 6021491,
+    "completed_episodes": 3075,
+    "requested_episodes": 4000
+  },
+  "rust_ridge_full_dataset": {
+    "train_steps": 1547102,
+    "test_steps": 409225,
+    "train_episodes": 2456,
+    "test_episodes": 619,
+    "raw_mdp_mae": 60.72773223432842,
+    "raw_mdp_rmse": 90.05209338590423,
+    "raw_mdp_bias": -0.3263500408087115,
+    "corrected_mae": 60.919901326007526,
+    "corrected_rmse": 88.76605894466653,
+    "corrected_bias": -0.8033350166354184,
+    "rmse_reduction_pct": 1.4281005503410151,
+    "bias_reduction_pct": -146.15747393342272,
+    "top_feature_weights": [
+      [
+        "concrete_blocked_weight_s_frac",
+        -10.367648662705067
+      ],
+      [
+        "concrete_blocked_weight_p_frac",
+        -9.55776589516979
+      ],
+      [
+        "weight_delta_s",
+        5.314860758947059
+      ],
+      [
+        "total_mods",
+        4.198807038406607
+      ],
+      [
+        "weight_delta_p",
+        4.132887870873644
+      ],
+      [
+        "num_suffix_mods",
+        4.131160083908873
+      ],
+      [
+        "num_junk_mods",
+        3.6290214993677523
+      ],
+      [
+        "v_mdp_norm",
+        -3.6255462750200738
+      ],
+      [
+        "has_fractured_concrete",
+        3.3773110784846048
+      ],
+      [
+        "avg_junk_req_ilvl",
+        2.507690469071766
+      ],
+      [
+        "min_junk_req_ilvl",
+        -2.143840330844413
+      ],
+      [
+        "num_prefix_mods",
+        1.4555474140256341
+      ],
+      [
+        "num_blocked_target_mods",
+        1.023582887059527
+      ],
+      [
+        "frac_mods_below_whittle_thresh",
+        0.9185400145491655
+      ],
+      [
+        "has_desecrated_concrete",
+        -0.7113600304492379
+      ],
+      [
+        "num_target_mods",
+        0.3570729271960711
+      ]
+    ]
+  },
+  "solver_summary": {
+    "bfs_capped": {
+      "mean_ev_gap_pct": 122.09,
+      "median_ev_gap_pct": 0.64,
+      "mean_states": 3930.0,
+      "mean_edges": 70395.0,
+      "mean_solve_ms": 1570.4,
+      "cap_hits": 5
+    },
+    "bfs_oracle": {
+      "mean_ev_gap_pct": 0.0,
+      "median_ev_gap_pct": 0.0,
+      "mean_states": 15600.4,
+      "mean_edges": 266337.5,
+      "mean_solve_ms": 6076.5,
+      "cap_hits": 4
+    },
+    "bfs_pruned": {
+      "mean_ev_gap_pct": 103.33,
+      "median_ev_gap_pct": 0.0,
+      "mean_states": 3600.4,
+      "mean_edges": 62788.5,
+      "mean_solve_ms": 1185.1,
+      "cap_hits": 4
+    },
+    "lao_star": {
+      "mean_ev_gap_pct": 10.43,
+      "median_ev_gap_pct": 0.0,
+      "mean_states": 3859.0,
+      "mean_edges": 58304.6,
+      "mean_solve_ms": 4599.9,
+      "cap_hits": 5
+    },
+    "lao_star_pruned": {
+      "mean_ev_gap_pct": 1.9,
+      "median_ev_gap_pct": 0.0,
+      "mean_states": 3544.8,
+      "mean_edges": 52636.6,
+      "mean_solve_ms": 2451.7,
+      "cap_hits": 4
+    },
+    "late_refinement": {
+      "mean_ev_gap_pct": 0.83,
+      "median_ev_gap_pct": 0.0,
+      "mean_states": 2816.5,
+      "mean_edges": 35391.6,
+      "mean_solve_ms": 2588.6,
+      "cap_hits": 3
+    },
+    "steered_lao_star": {
+      "mean_ev_gap_pct": -2.57,
+      "median_ev_gap_pct": 0.04,
+      "mean_states": 3537.5,
+      "mean_edges": 20887.4,
+      "mean_solve_ms": 2189.6,
+      "cap_hits": 4
+    }
+  },
+  "steering_summary": {
+    "model_bytes": 34923,
+    "total_groups": 10590,
+    "mean_loco_top1": 43.15,
+    "mean_loco_top3": 70.17,
+    "mean_loco_top6": 88.58,
+    "mean_loco_top8": 95.23,
+    "mean_loco_opt_rank": 3.04
+  },
+  "rag_summary": {
+    "cross_economy": {
+      "count": 16,
+      "avg_cold_iters": 8.6875,
+      "avg_warm_iters": 5.4375,
+      "iter_reduction_pct": 37.410071942446045,
+      "avg_speedup_x": 1.6166489095877485,
+      "max_ev_diff": 1.1282500622655789e-07
+    },
+    "cross_craft": {
+      "count": 8,
+      "avg_cold_iters": 8.375,
+      "avg_warm_iters": 9.625,
+      "iter_reduction_pct": -14.925373134328357,
+      "avg_speedup_x": 0.9289682649254872,
+      "max_ev_diff": 4.3266680904707755e-08
+    }
+  },
+  "regret_summary": {
+    "total_rows": 48,
+    "applicable_finite": 38,
+    "applicable_unreachable": 3,
+    "median_regret_div": 507.7,
+    "median_regret_pct": 1796.8,
+    "max_regret_div": 200024.9,
+    "max_regret_pct": 131529.2
+  },
+  "paper2_ml_baselines": {
+    "n_sampled_steps": 533055,
+    "train_steps": 423205,
+    "test_steps": 109850,
+    "train_episodes": 2456,
+    "test_episodes": 619,
+    "models": {
+      "raw_mdp": {
+        "rmse": 68.6069,
+        "mae": 42.2828,
+        "bias": 1.8361,
+        "rmse_reduction_pct": 0.0,
+        "mae_reduction_pct": 0.0,
+        "rel_mae_pct": 75.92,
+        "rel_mae_reduction_pct": 0.0
+      },
+      "ridge": {
+        "rmse": 67.5916,
+        "mae": 42.2869,
+        "bias": 1.0822,
+        "rmse_reduction_pct": 1.48,
+        "mae_reduction_pct": -0.01,
+        "rel_mae_pct": 76.13,
+        "rel_mae_reduction_pct": -0.28
+      },
+      "mlp": {
+        "rmse": 67.4731,
+        "mae": 42.1304,
+        "bias": 1.3473,
+        "rmse_reduction_pct": 1.65,
+        "mae_reduction_pct": 0.36,
+        "rel_mae_pct": 75.8,
+        "rel_mae_reduction_pct": 0.15
+      },
+      "lightgbm_l2": {
+        "rmse": 67.6791,
+        "mae": 42.2475,
+        "bias": 1.224,
+        "rmse_reduction_pct": 1.35,
+        "mae_reduction_pct": 0.08,
+        "rel_mae_pct": 76.14,
+        "rel_mae_reduction_pct": -0.3
+      },
+      "lightgbm_huber": {
+        "rmse": 68.5567,
+        "mae": 41.7138,
+        "bias": 4.0825,
+        "rmse_reduction_pct": 0.07,
+        "mae_reduction_pct": 1.35,
+        "rel_mae_pct": 74.2,
+        "rel_mae_reduction_pct": 2.26
+      }
+    },
+    "lgbm_top_features": [
+      [
+        "step_index",
+        4363
+      ],
+      [
+        "mean_req_ilvl",
+        3258
+      ],
+      [
+        "v_mdp_div",
+        1698
+      ],
+      [
+        "weight_delta_s",
+        1696
+      ],
+      [
+        "min_junk_ilvl",
+        1517
+      ],
+      [
+        "weight_delta_p",
+        1426
+      ],
+      [
+        "max_tier",
+        1013
+      ],
+      [
+        "log_sum_w_s",
+        853
+      ],
+      [
+        "v_mdp_ratio",
+        787
+      ],
+      [
+        "log_sum_w_p",
+        592
+      ]
+    ],
+    "per_craft_heldout": {
+      "goal_800_pdps_mace": {
+        "test_steps": 42,
+        "raw_mdp": {
+          "rmse": 31.7818,
+          "mae": 31.7768,
+          "bias": -31.7768,
+          "rmse_reduction_pct": 0.0,
+          "mae_reduction_pct": 0.0,
+          "rel_mae_pct": 98.41,
+          "rel_mae_reduction_pct": 0.0
+        },
+        "ridge": {
+          "rmse": 0.7941,
+          "mae": 0.7127,
+          "bias": -0.5319,
+          "rmse_reduction_pct": 97.5,
+          "mae_reduction_pct": 97.76,
+          "rel_mae_pct": 2.21,
+          "rel_mae_reduction_pct": 97.76
+        },
+        "lightgbm_l2": {
+          "rmse": 5.2246,
+          "mae": 4.7403,
+          "bias": -4.43,
+          "rmse_reduction_pct": 83.56,
+          "mae_reduction_pct": 85.08,
+          "rel_mae_pct": 14.7,
+          "rel_mae_reduction_pct": 85.06
+        }
+      },
+      "goal_ring_life_rarity_res": {
+        "test_steps": 146,
+        "raw_mdp": {
+          "rmse": 19.3022,
+          "mae": 19.0528,
+          "bias": -19.0528,
+          "rmse_reduction_pct": 0.0,
+          "mae_reduction_pct": 0.0,
+          "rel_mae_pct": 87.17,
+          "rel_mae_reduction_pct": 0.0
+        },
+        "ridge": {
+          "rmse": 2.8661,
+          "mae": 2.4806,
+          "bias": -0.8831,
+          "rmse_reduction_pct": 85.15,
+          "mae_reduction_pct": 86.98,
+          "rel_mae_pct": 11.65,
+          "rel_mae_reduction_pct": 86.64
+        },
+        "lightgbm_l2": {
+          "rmse": 4.3373,
+          "mae": 3.2702,
+          "bias": -2.0151,
+          "rmse_reduction_pct": 77.53,
+          "mae_reduction_pct": 82.84,
+          "rel_mae_pct": 14.97,
+          "rel_mae_reduction_pct": 82.82
+        }
+      },
+      "poe2_gemini_bow_phys_full_repoe": {
+        "test_steps": 20980,
+        "raw_mdp": {
+          "rmse": 46.0063,
+          "mae": 30.0387,
+          "bias": 12.7315,
+          "rmse_reduction_pct": 0.0,
+          "mae_reduction_pct": 0.0,
+          "rel_mae_pct": 88.26,
+          "rel_mae_reduction_pct": 0.0
+        },
+        "ridge": {
+          "rmse": 44.78,
+          "mae": 30.4944,
+          "bias": 6.916,
+          "rmse_reduction_pct": 2.67,
+          "mae_reduction_pct": -1.52,
+          "rel_mae_pct": 89.63,
+          "rel_mae_reduction_pct": -1.55
+        },
+        "lightgbm_l2": {
+          "rmse": 45.3027,
+          "mae": 30.8362,
+          "bias": 8.0157,
+          "rmse_reduction_pct": 1.53,
+          "mae_reduction_pct": -2.65,
+          "rel_mae_pct": 90.62,
+          "rel_mae_reduction_pct": -2.68
+        }
+      },
+      "poe2_gloves_haunted_katla": {
+        "test_steps": 15312,
+        "raw_mdp": {
+          "rmse": 15.3272,
+          "mae": 10.7817,
+          "bias": -0.7557,
+          "rmse_reduction_pct": 0.0,
+          "mae_reduction_pct": 0.0,
+          "rel_mae_pct": 76.94,
+          "rel_mae_reduction_pct": 0.0
+        },
+        "ridge": {
+          "rmse": 15.1924,
+          "mae": 10.5279,
+          "bias": -0.3992,
+          "rmse_reduction_pct": 0.88,
+          "mae_reduction_pct": 2.35,
+          "rel_mae_pct": 75.02,
+          "rel_mae_reduction_pct": 2.49
+        },
+        "lightgbm_l2": {
+          "rmse": 15.1438,
+          "mae": 10.4736,
+          "bias": -0.507,
+          "rmse_reduction_pct": 1.2,
+          "mae_reduction_pct": 2.86,
+          "rel_mae_pct": 74.71,
+          "rel_mae_reduction_pct": 2.9
+        }
+      },
+      "poe2_ritual_tablet_rerolls": {
+        "test_steps": 18720,
+        "raw_mdp": {
+          "rmse": 53.5673,
+          "mae": 36.6381,
+          "bias": 5.3184,
+          "rmse_reduction_pct": 0.0,
+          "mae_reduction_pct": 0.0,
+          "rel_mae_pct": 81.61,
+          "rel_mae_reduction_pct": 0.0
+        },
+        "ridge": {
+          "rmse": 53.4275,
+          "mae": 36.772,
+          "bias": 4.5047,
+          "rmse_reduction_pct": 0.26,
+          "mae_reduction_pct": -0.37,
+          "rel_mae_pct": 81.9,
+          "rel_mae_reduction_pct": -0.36
+        },
+        "lightgbm_l2": {
+          "rmse": 53.3211,
+          "mae": 36.5964,
+          "bias": 4.6159,
+          "rmse_reduction_pct": 0.46,
+          "mae_reduction_pct": 0.11,
+          "rel_mae_pct": 81.52,
+          "rel_mae_reduction_pct": 0.11
+        }
+      },
+      "poe2_siphoning_wand_1_0": {
+        "test_steps": 19096,
+        "raw_mdp": {
+          "rmse": 88.7681,
+          "mae": 74.8714,
+          "bias": -22.5467,
+          "rmse_reduction_pct": 0.0,
+          "mae_reduction_pct": 0.0,
+          "rel_mae_pct": 49.45,
+          "rel_mae_reduction_pct": 0.0
+        },
+        "ridge": {
+          "rmse": 86.7194,
+          "mae": 71.451,
+          "bias": -6.8154,
+          "rmse_reduction_pct": 2.31,
+          "mae_reduction_pct": 4.57,
+          "rel_mae_pct": 47.19,
+          "rel_mae_reduction_pct": 4.58
+        },
+        "lightgbm_l2": {
+          "rmse": 86.1605,
+          "mae": 70.986,
+          "bias": -6.7981,
+          "rmse_reduction_pct": 2.94,
+          "mae_reduction_pct": 5.19,
+          "rel_mae_pct": 46.89,
+          "rel_mae_reduction_pct": 5.19
+        }
+      },
+      "poe2_solar_amulet_3skills_spirit": {
+        "test_steps": 18264,
+        "raw_mdp": {
+          "rmse": 118.3733,
+          "mae": 78.2987,
+          "bias": 14.6491,
+          "rmse_reduction_pct": 0.0,
+          "mae_reduction_pct": 0.0,
+          "rel_mae_pct": 84.89,
+          "rel_mae_reduction_pct": 0.0
+        },
+        "ridge": {
+          "rmse": 117.0603,
+          "mae": 81.4763,
+          "bias": 1.1763,
+          "rmse_reduction_pct": 1.11,
+          "mae_reduction_pct": -4.06,
+          "rel_mae_pct": 88.34,
+          "rel_mae_reduction_pct": -4.06
+        },
+        "lightgbm_l2": {
+          "rmse": 117.6402,
+          "mae": 81.6068,
+          "bias": 0.7649,
+          "rmse_reduction_pct": 0.62,
+          "mae_reduction_pct": -4.22,
+          "rel_mae_pct": 88.48,
+          "rel_mae_reduction_pct": -4.22
+        }
+      },
+      "poe2_vile_robe_es": {
+        "test_steps": 17290,
+        "raw_mdp": {
+          "rmse": 22.6191,
+          "mae": 17.3331,
+          "bias": 0.7931,
+          "rmse_reduction_pct": 0.0,
+          "mae_reduction_pct": 0.0,
+          "rel_mae_pct": 73.46,
+          "rel_mae_reduction_pct": 0.0
+        },
+        "ridge": {
+          "rmse": 22.74,
+          "mae": 17.5227,
+          "bias": 0.2536,
+          "rmse_reduction_pct": -0.53,
+          "mae_reduction_pct": -1.09,
+          "rel_mae_pct": 74.26,
+          "rel_mae_reduction_pct": -1.09
+        },
+        "lightgbm_l2": {
+          "rmse": 22.6188,
+          "mae": 17.4546,
+          "bias": 0.2292,
+          "rmse_reduction_pct": 0.0,
+          "mae_reduction_pct": -0.7,
+          "rel_mae_pct": 73.97,
+          "rel_mae_reduction_pct": -0.7
+        }
+      }
+    },
+    "sample_efficiency": [
+      {
+        "rmse": 73.2022,
+        "mae": 47.675,
+        "bias": -4.3061,
+        "rmse_reduction_pct": -6.7,
+        "mae_reduction_pct": -12.75,
+        "rel_mae_pct": 87.99,
+        "rel_mae_reduction_pct": -15.9,
+        "n_train_steps": 1000
+      },
+      {
+        "rmse": 71.8341,
+        "mae": 44.9119,
+        "bias": -0.523,
+        "rmse_reduction_pct": -4.7,
+        "mae_reduction_pct": -6.22,
+        "rel_mae_pct": 80.06,
+        "rel_mae_reduction_pct": -5.46,
+        "n_train_steps": 5000
+      },
+      {
+        "rmse": 68.5391,
+        "mae": 42.5738,
+        "bias": 1.2292,
+        "rmse_reduction_pct": 0.1,
+        "mae_reduction_pct": -0.69,
+        "rel_mae_pct": 76.54,
+        "rel_mae_reduction_pct": -0.82,
+        "n_train_steps": 25000
+      },
+      {
+        "rmse": 67.7738,
+        "mae": 42.2797,
+        "bias": 1.2194,
+        "rmse_reduction_pct": 1.21,
+        "mae_reduction_pct": 0.01,
+        "rel_mae_pct": 76.28,
+        "rel_mae_reduction_pct": -0.48,
+        "n_train_steps": 100000
+      },
+      {
+        "rmse": 67.584,
+        "mae": 42.2163,
+        "bias": 1.2635,
+        "rmse_reduction_pct": 1.49,
+        "mae_reduction_pct": 0.16,
+        "rel_mae_pct": 76.21,
+        "rel_mae_reduction_pct": -0.39,
+        "n_train_steps": 423205
+      }
+    ],
+    "loco_zero_shot": [
+      {
+        "craft_id": "goal_800_pdps_mace",
+        "raw_rmse": 31.4422,
+        "loco_rmse": 31.8535,
+        "rmse_reduction_pct": -1.31,
+        "raw_mae": 31.4294,
+        "loco_mae": 31.8233
+      },
+      {
+        "craft_id": "goal_ring_life_rarity_res",
+        "raw_rmse": 19.1913,
+        "loco_rmse": 13.553,
+        "rmse_reduction_pct": 29.38,
+        "raw_mae": 18.9461,
+        "loco_mae": 12.9455
+      },
+      {
+        "craft_id": "poe2_gemini_bow_phys_full_repoe",
+        "raw_rmse": 36.4642,
+        "loco_rmse": 37.6193,
+        "rmse_reduction_pct": -3.17,
+        "raw_mae": 26.0039,
+        "loco_mae": 25.9861
+      },
+      {
+        "craft_id": "poe2_gloves_haunted_katla",
+        "raw_rmse": 14.8853,
+        "loco_rmse": 15.1985,
+        "rmse_reduction_pct": -2.1,
+        "raw_mae": 10.5846,
+        "loco_mae": 11.5421
+      },
+      {
+        "craft_id": "poe2_ritual_tablet_rerolls",
+        "raw_rmse": 47.4782,
+        "loco_rmse": 48.0696,
+        "rmse_reduction_pct": -1.25,
+        "raw_mae": 33.9989,
+        "loco_mae": 33.6763
+      },
+      {
+        "craft_id": "poe2_siphoning_wand_1_0",
+        "raw_rmse": 105.3325,
+        "loco_rmse": 107.5719,
+        "rmse_reduction_pct": -2.13,
+        "raw_mae": 82.1751,
+        "loco_mae": 85.6129
+      },
+      {
+        "craft_id": "poe2_solar_amulet_3skills_spirit",
+        "raw_rmse": 116.4923,
+        "loco_rmse": 120.6772,
+        "rmse_reduction_pct": -3.59,
+        "raw_mae": 76.6186,
+        "loco_mae": 76.9815
+      },
+      {
+        "craft_id": "poe2_vile_robe_es",
+        "raw_rmse": 22.9146,
+        "loco_rmse": 24.9238,
+        "rmse_reduction_pct": -8.77,
+        "raw_mae": 17.1702,
+        "loco_mae": 16.775
+      }
+    ]
+  }
+}
