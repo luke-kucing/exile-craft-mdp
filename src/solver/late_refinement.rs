@@ -688,6 +688,7 @@ pub fn solve_late_refinement(
     }
 
     // Step 4: Level B + Level C — Pass 2 Hybrid Refined LAO* Solve.
+    crate::solver::cancel::check_cancelled()?;
     let fine_track_w = refined_spec.game == GameMode::Poe2
         && refined_spec.has_method(CraftingMethod::ChaosWhittling);
     let fine_track_h = refined_spec.game == GameMode::Poe2

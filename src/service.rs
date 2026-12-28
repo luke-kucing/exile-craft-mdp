@@ -594,6 +594,7 @@ fn solve_bfs(
     max_states: Option<usize>,
 ) -> Result<SolvedMdp> {
     let graph = MdpGraph::build_with_limit(pool, engine, start_state, max_states);
+    crate::solver::cancel::check_cancelled()?;
     let solution = solve_policy_iteration(&graph)?;
     let expanded_states = graph.num_states();
     let hit_state_cap = max_states.map_or(false, |cap| expanded_states >= cap);
@@ -1370,9 +1371,12 @@ impl CraftService {
         }
 
         let solver_mode = req.solver_mode.as_deref();
+        let cancel_token = crate::solver::cancel::current_token();
         let mut evaluated: Vec<BaseResult> = bases
             .into_par_iter()
             .map(|b| -> Result<BaseResult> {
+                let _cancel_guard = crate::solver::cancel::CancelGuard::enter(cancel_token.clone());
+                crate::solver::cancel::check_cancelled()?;
                 let start_state = pool.state_from_buy_in_base(&b, &spec, track_w, track_h)?;
                 let engine =
                     ActionEngine::new(&dataset, &pool, &spec, prices.clone(), start_state, b.cost);
@@ -1644,10 +1648,15 @@ impl CraftService {
 
         let prices = self.current_price_table();
         let max_states = req.max_states.clamp(1_000, 35_000);
+        let cancel_token = crate::solver::cancel::current_token();
 
         let mut rows: Vec<ProfitScanRow> = targets
             .par_iter()
             .filter_map(|t| {
+                let _outer_guard = crate::solver::cancel::CancelGuard::enter(cancel_token.clone());
+                if crate::solver::cancel::is_cancelled() {
+                    return None;
+                }
                 let preset = preset_map.get(&t.preset_id)?;
                 let item_t0 = Instant::now();
                 let mut spec = preset.spec.clone();
@@ -1682,6 +1691,8 @@ impl CraftService {
                     let solved_bases: Vec<(BuyInBase, ActionEngine, MdpGraph, crate::solver::policy_iteration::PolicySolution, f64)> = bases
                         .into_par_iter()
                         .map(|b| -> Result<_> {
+                            let _inner_guard = crate::solver::cancel::CancelGuard::enter(cancel_token.clone());
+                            crate::solver::cancel::check_cancelled()?;
                             let start = pool.state_from_buy_in_base(&b, &spec, track_w, track_h)?;
                             let eng = ActionEngine::new(
                                 &dataset,
@@ -1749,6 +1760,9 @@ impl CraftService {
                     })
                 })();
 
+                if crate::solver::cancel::is_cancelled() {
+                    return None;
+                }
                 Some(match res {
                     Ok(row) => row,
                     Err(e) => ProfitScanRow {
@@ -3803,6 +3817,43 @@ fn extract_flip_arbitrage(
 
     let mut flip_ids: Vec<usize> = best_by_sig.into_values().collect();
     flip_ids.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
+
+    // Drop dominated snipes (e.g. holding both prefix & suffix Rarity when the goal only
+    // needs Any 1 of 2 Rarity: strictly more target mods for the exact same goal clauses at >= EV).
+    let clause_progress = |st: &CraftState| -> (u8, Vec<usize>) {
+        let req_hits = st.target_mask & pool.goal.required_mask;
+        let grp_hits = pool
+            .goal
+            .at_least_masks
+            .iter()
+            .map(|&(k, mask)| ((st.target_mask & mask).count_ones() as usize).min(k))
+            .collect();
+        (req_hits, grp_hits)
+    };
+    let mut non_dominated: Vec<usize> = Vec::with_capacity(flip_ids.len());
+    for &cand in &flip_ids {
+        let sc = &graph.states[cand];
+        let vc = values[cand];
+        let (req_c, grp_c) = clause_progress(sc);
+        let dominated = flip_ids.iter().any(|&other| {
+            if other == cand {
+                return false;
+            }
+            let so = &graph.states[other];
+            if values[other] > vc + 0.01 || so.fractured.target_mask != sc.fractured.target_mask {
+                return false;
+            }
+            if (so.target_mask & sc.target_mask) != so.target_mask || so.target_mask == sc.target_mask {
+                return false;
+            }
+            let (req_o, grp_o) = clause_progress(so);
+            (req_o & req_c) == req_c && grp_o.iter().zip(&grp_c).all(|(&go, &gc)| go >= gc)
+        });
+        if !dominated {
+            non_dominated.push(cand);
+        }
+    }
+    let flip_ids = non_dominated;
 
     let total_targets = pool.goal.goal_target_count();
     let flip_opportunities: Vec<FlipOpportunityRow> = flip_ids

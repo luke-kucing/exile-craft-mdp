@@ -3770,5 +3770,51 @@ fn test_retest_round2_playbook_direct_step_buyin_tiers_and_snipes() {
             "Trade Snipes must exclude unrevealed held-bone states: {:?}",
             f.status_flags
         );
+        // No dominated duplicate Rarity(P) + Rarity(S) snipe when a cheaper single-Rarity snipe exists!
+        let has_rarity_p = f
+            .mod_tags
+            .iter()
+            .any(|t| t.group.contains("Rarity") && t.side == AffixSide::Prefix);
+        let has_rarity_s = f
+            .mod_tags
+            .iter()
+            .any(|t| t.group.contains("Rarity") && t.side == AffixSide::Suffix);
+        assert!(
+            !(has_rarity_p && has_rarity_s),
+            "Dominated duplicate Rarity(P)+Rarity(S) snipe should be filtered out: {}",
+            f.state_label
+        );
     }
+
+    // 4. Cooperative mid-solve cancellation must abort an in-flight solve immediately (< 1s)!
+    let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_trigger = std::sync::Arc::clone(&cancel_flag);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        cancel_trigger.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let t_cancel = std::time::Instant::now();
+    let cancel_res = {
+        let _guard = exile_craft_mdp::solver::cancel::CancelGuard::enter(Some(cancel_flag));
+        svc.solve(&SolveRequest {
+            spec: ring_spec.clone(),
+            repoe_dir: None,
+            budget: ring_spec.risk.budget,
+            max_states_override: Some(16_000),
+            max_policy_rows: 16,
+            include_analytics: false,
+            solver_mode: None,
+        })
+    };
+    let cancel_elapsed = t_cancel.elapsed();
+    assert!(
+        cancel_res.is_err(),
+        "expected cancelled solve to return Err, got Ok in {:?}",
+        cancel_elapsed
+    );
+    assert!(
+        cancel_elapsed < std::time::Duration::from_secs(2),
+        "cooperative cancellation took too long: {:?}",
+        cancel_elapsed
+    );
 }

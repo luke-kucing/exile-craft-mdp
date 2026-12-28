@@ -2269,6 +2269,7 @@ pub fn solve_lao_star_steered(
     let mut hit_state_cap = false;
 
     loop {
+        crate::solver::cancel::check_cancelled()?;
         outer_iterations += 1;
 
         let (envelope, mut fringe) =
@@ -2342,7 +2343,10 @@ pub fn solve_lao_star_steered(
             let take_n = batch_size.min(remaining_budget).min(fringe.len());
             let mut newly_expanded: Vec<usize> = Vec::with_capacity(take_n);
 
-            for &(sid, _) in fringe.iter().take(take_n) {
+            for (step_idx, &(sid, _)) in fringe.iter().take(take_n).enumerate() {
+                if (step_idx & 15) == 0 {
+                    crate::solver::cancel::check_cancelled()?;
+                }
                 if expanded[sid] || is_goal[sid] {
                     continue;
                 }

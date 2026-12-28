@@ -458,6 +458,7 @@ fn run_howard_pi(
     let mut fallback_used = false;
 
     for iter in 1..=max_iters {
+        crate::solver::cancel::check_cancelled()?;
         iterations = iter;
 
         // 2a. Policy Evaluation: solve (I - P_pi) V = c_pi via induced-policy Tarjan SCCs.
@@ -898,7 +899,10 @@ fn solve_sparse_bicgstab(
     let mut alpha = 1.0f64;
     let mut omega = 1.0f64;
 
-    for _ in 0..500 {
+    for iter in 0..500 {
+        if (iter & 15) == 0 && crate::solver::cancel::is_cancelled() {
+            return None;
+        }
         let rho_new = dot(&r_hat, &r);
         if rho_new.abs() < 1e-30 || !rho_new.is_finite() {
             return None;
@@ -953,7 +957,10 @@ fn solve_sparse_gauss_seidel(
 ) -> Result<Vec<f64>> {
     let mut x = init.to_vec();
     let mut last_diff = f64::INFINITY;
-    for _ in 0..20_000 {
+    for iter in 0..20_000 {
+        if (iter & 63) == 0 {
+            crate::solver::cancel::check_cancelled()?;
+        }
         let mut max_diff = 0.0f64;
         for i in 0..m {
             let mut sum = rhs[i];

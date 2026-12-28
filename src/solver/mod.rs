@@ -1,6 +1,7 @@
 pub mod analytics;
 #[cfg(feature = "native")]
 pub mod benchmark;
+pub mod cancel;
 pub mod graph;
 #[cfg(feature = "native")]
 pub mod human_regret;

@@ -32,6 +32,7 @@ export function ProfitScannerTab({
   const [elapsedMs, setElapsedMs] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const cancelRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (poe2Presets.length === 0) return;
@@ -70,6 +71,7 @@ export function ProfitScannerTab({
   const handleCancel = () => {
     cancelRef.current = true;
     setWasCancelled(true);
+    abortRef.current?.abort();
   };
 
   const runScan = async () => {
@@ -77,6 +79,9 @@ export function ProfitScannerTab({
     if (selected.length === 0) return;
 
     cancelRef.current = false;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setWasCancelled(false);
     setScannedPriceVersion(priceVersion);
     setScanning(true);
@@ -162,6 +167,7 @@ export function ProfitScannerTab({
         const resp = await api.profitScan({
           targets: [{ preset_id: p.id, sell_price: sell }],
           max_states: maxStates,
+          signal: controller.signal,
         });
         return resp.rows[0];
       }
@@ -173,17 +179,33 @@ export function ProfitScannerTab({
           const i = nextIdx++;
           if (i >= selected.length) break;
           const p = selected[i];
-          const row = await runOne(p);
-          if (row) {
-            setRows((prev) => sortRows([...prev, row]));
+          try {
+            const row = await runOne(p);
+            if (cancelRef.current) break;
+            if (row) {
+              setRows((prev) => sortRows([...prev, row]));
+            }
+            setCompletedCount((c) => c + 1);
+          } catch (err) {
+            if (
+              cancelRef.current ||
+              (err instanceof DOMException && err.name === "AbortError")
+            ) {
+              break;
+            }
+            throw err;
           }
-          setCompletedCount((c) => c + 1);
         }
       });
       await Promise.all(workers);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!cancelRef.current) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       window.clearInterval(timer);
       setElapsedMs(performance.now() - tStart);
       setScanning(false);

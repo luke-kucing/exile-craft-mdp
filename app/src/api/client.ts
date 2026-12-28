@@ -257,6 +257,7 @@ export const api = {
   async profitScan(params: {
     targets: ProfitScanTarget[];
     max_states?: number;
+    signal?: AbortSignal;
   }): Promise<ProfitScanResponse> {
     const req = {
       targets: params.targets,
@@ -266,6 +267,7 @@ export const api = {
     return httpJson<ProfitScanResponse>("/api/profit-scan", {
       method: "POST",
       body: JSON.stringify(req),
+      signal: params.signal,
     });
   },
 

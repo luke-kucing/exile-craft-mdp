@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -161,15 +162,28 @@ async fn post_sync_prices(
     Ok(Json(serde_json::to_value(res).unwrap()))
 }
 
+struct DropCancel(Arc<AtomicBool>);
+
+impl Drop for DropCancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 async fn post_solve(
     State(st): State<AppState>,
     Json(req): Json<SolveRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
     let svc = Arc::clone(&st.svc);
-    let res = tokio::task::spawn_blocking(move || svc.solve(&req))
-        .await
-        .map_err(|e| err_resp(anyhow::anyhow!(e)))?
-        .map_err(err_resp)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _drop_cancel = DropCancel(Arc::clone(&cancel));
+    let res = tokio::task::spawn_blocking(move || {
+        let _guard = exile_craft_mdp::solver::cancel::CancelGuard::enter(Some(cancel));
+        svc.solve(&req)
+    })
+    .await
+    .map_err(|e| err_resp(anyhow::anyhow!(e)))?
+    .map_err(err_resp)?;
     Ok(Json(serde_json::to_value(res).unwrap()))
 }
 
@@ -250,10 +264,15 @@ async fn post_profit_scan(
     Json(req): Json<ProfitScanRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
     let svc = Arc::clone(&st.svc);
-    let res = tokio::task::spawn_blocking(move || svc.profit_scan(&req))
-        .await
-        .map_err(|e| err_resp(anyhow::anyhow!(e)))?
-        .map_err(err_resp)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _drop_cancel = DropCancel(Arc::clone(&cancel));
+    let res = tokio::task::spawn_blocking(move || {
+        let _guard = exile_craft_mdp::solver::cancel::CancelGuard::enter(Some(cancel));
+        svc.profit_scan(&req)
+    })
+    .await
+    .map_err(|e| err_resp(anyhow::anyhow!(e)))?
+    .map_err(err_resp)?;
     Ok(Json(serde_json::to_value(res).unwrap()))
 }
 

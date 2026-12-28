@@ -1390,6 +1390,41 @@ fn extract_flip_arbitrage(
     let mut flip_ids: Vec<usize> = best_by_sig.into_values().collect();
     flip_ids.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
 
+    let clause_progress = |st: &CraftState| -> (u8, Vec<usize>) {
+        let req_hits = st.target_mask & pool.goal.required_mask;
+        let grp_hits = pool
+            .goal
+            .at_least_masks
+            .iter()
+            .map(|&(k, mask)| ((st.target_mask & mask).count_ones() as usize).min(k))
+            .collect();
+        (req_hits, grp_hits)
+    };
+    let mut non_dominated: Vec<usize> = Vec::with_capacity(flip_ids.len());
+    for &cand in &flip_ids {
+        let sc = &graph.states[cand];
+        let vc = values[cand];
+        let (req_c, grp_c) = clause_progress(sc);
+        let dominated = flip_ids.iter().any(|&other| {
+            if other == cand {
+                return false;
+            }
+            let so = &graph.states[other];
+            if values[other] > vc + 0.01 || so.fractured.target_mask != sc.fractured.target_mask {
+                return false;
+            }
+            if (so.target_mask & sc.target_mask) != so.target_mask || so.target_mask == sc.target_mask {
+                return false;
+            }
+            let (req_o, grp_o) = clause_progress(so);
+            (req_o & req_c) == req_c && grp_o.iter().zip(&grp_c).all(|(&go, &gc)| go >= gc)
+        });
+        if !dominated {
+            non_dominated.push(cand);
+        }
+    }
+    let flip_ids = non_dominated;
+
     let total_targets = pool.goal.goal_target_count();
     let flip_opportunities: Vec<FlipOpportunityRow> = flip_ids
         .into_iter()

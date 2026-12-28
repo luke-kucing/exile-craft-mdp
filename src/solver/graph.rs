@@ -100,7 +100,12 @@ impl MdpGraph {
             &mut queue,
         );
 
+        let mut expanded_steps = 0usize;
         while let Some(sid) = queue.pop_front() {
+            expanded_steps += 1;
+            if (expanded_steps & 63) == 0 && crate::solver::cancel::is_cancelled() {
+                break;
+            }
             let s = states[sid];
             let raw_actions = engine.actions_from(pool, s);
             let mut indexed = Vec::with_capacity(raw_actions.len());
