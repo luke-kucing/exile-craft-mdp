@@ -3622,3 +3622,153 @@ fn test_catalysing_greater_exaltation_and_unrevealed_bone_hold_mechanics() {
     let lao_ev = lao_res.solution.start_cost(&lao_res.graph);
     assert!(lao_ev.is_finite() && lao_ev > 0.0);
 }
+
+#[test]
+fn test_retest_round2_playbook_direct_step_buyin_tiers_and_snipes() {
+    use exile_craft_mdp::engine::clipboard::parse_clipboard_item;
+    use exile_craft_mdp::service::{CraftService, EmulateInitRequest, SolveRequest};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let svc = CraftService::new(root.to_path_buf()).expect("CraftService init");
+
+    // 1. Katla Gloves: Playbook Step 1 (2P/2S, Chaos Orb) -> Step 2 must be reachable in 1 Chaos click!
+    let katla_spec = CraftSpec::load(&root.join("examples/poe2_gloves_haunted_katla.toml")).unwrap();
+    let katla_sol = svc
+        .solve(&SolveRequest {
+            spec: katla_spec.clone(),
+            repoe_dir: Some("data/repoe_gloves".to_string()),
+            budget: katla_spec.risk.budget,
+            max_states_override: Some(8_000),
+            max_policy_rows: 24,
+            include_analytics: true,
+            solver_mode: None,
+        })
+        .expect("Katla Gloves solve");
+
+    let step1 = katla_sol
+        .playbook
+        .iter()
+        .find(|r| r.milestone_hits == 0)
+        .expect("Step 1 (0 hits)");
+    let step2 = katla_sol
+        .playbook
+        .iter()
+        .find(|r| r.milestone_hits == 1)
+        .expect("Step 2 (1 hit)");
+    if step1.filled_p == 2 && step1.filled_s == 2 && step1.action_name == "Chaos Orb" {
+        // 1 Chaos Orb swaps a single mod -> can produce 2P/2S or 3P/1S with a target prefix, NEVER 1P/3S!
+        assert!(
+            (step2.filled_p == 2 && step2.filled_s == 2)
+                || (step2.filled_p == 3 && step2.filled_s == 1),
+            "Katla Step 2 must be directly reachable in 1 Chaos click from 2P/2S, got {}P/{}S ({})",
+            step2.filled_p,
+            step2.filled_s,
+            step2.state_label
+        );
+    }
+    for row in &katla_sol.playbook {
+        assert!(
+            !row.note.contains("to advance"),
+            "Playbook note should not misleadingly say 'to advance': {}",
+            row.note
+        );
+    }
+
+    // 2. Katla Gloves buy-in tiers: Emulator init & clipboard parsing must respect T2 (not upgrade to T1!)
+    let emu = svc
+        .emulate_init(&EmulateInitRequest {
+            spec: katla_spec.clone(),
+            repoe_dir: Some("data/repoe_gloves".to_string()),
+            buy_in_index: 0,
+            item_override: None,
+        })
+        .expect("Katla emulate_init");
+    let fire_mod = emu
+        .item
+        .mods
+        .iter()
+        .find(|m| m.primary_group == "FireResistance")
+        .expect("FireResistance mod in Katla starter");
+    let life_mod = emu
+        .item
+        .mods
+        .iter()
+        .find(|m| m.primary_group == "IncreasedLife")
+        .expect("IncreasedLife mod in Katla starter");
+    let mana_mod = emu
+        .item
+        .mods
+        .iter()
+        .find(|m| m.primary_group == "IncreasedMana")
+        .expect("IncreasedMana mod in Katla starter");
+    assert_eq!(fire_mod.tier, 2, "Katla buy-in FireResistance must be T2, got T{}", fire_mod.tier);
+    assert_eq!(life_mod.tier, 2, "Katla buy-in IncreasedLife must be T2, got T{}", life_mod.tier);
+    assert_eq!(mana_mod.tier, 2, "Katla buy-in IncreasedMana must be T2, got T{}", mana_mod.tier);
+
+    // Real game-format clipboard dump AND shorthand `FireResistanceT2` must both parse as T2
+    let (_, ds) = svc
+        .resolve_dataset_for_spec(&katla_spec, Some("data/repoe_gloves"))
+        .unwrap();
+    let pool = ModPool::build(&ds, &katla_spec).unwrap();
+    let game_clip = "Rarity: Rare\nSirenscale Gloves\n--------\nItem Level: 82\n--------\nHaunted by Tormented Spirits (fractured)\n+28% to Fire Resistance\n+55 to maximum Life\n+45 to maximum Mana";
+    let parsed_game = parse_clipboard_item(game_clip, &pool).expect("parse game clipboard");
+    assert!(
+        parsed_game.unrecognized_lines.is_empty(),
+        "unexpected unrecognized lines: {:?}",
+        parsed_game.unrecognized_lines
+    );
+    for grp in ["FireResistance", "IncreasedLife", "IncreasedMana"] {
+        let cm = parsed_game
+            .mods
+            .iter()
+            .find(|m| m.primary_group == grp)
+            .unwrap_or_else(|| panic!("missing {grp} from parsed game clip"));
+        assert_eq!(cm.tier, 2, "parsed game clip {grp} must be T2, got T{}", cm.tier);
+    }
+    let shorthand_clip = "Rarity: Rare\nSirenscale Gloves\n--------\nItem Level: 82\n--------\nBloodforgedHauntedT1 (fractured)\nFireResistanceT2\nIncreasedLifeT2\nIncreasedManaT2";
+    let parsed_short = parse_clipboard_item(shorthand_clip, &pool).expect("parse shorthand clip");
+    for grp in ["FireResistance", "IncreasedLife", "IncreasedMana"] {
+        let cm = parsed_short
+            .mods
+            .iter()
+            .find(|m| m.primary_group == grp)
+            .unwrap_or_else(|| panic!("missing {grp} from parsed shorthand clip"));
+        assert_eq!(cm.tier, 2, "parsed shorthand {grp} must be T2, got T{}", cm.tier);
+    }
+
+    // 3. Catalyst Ring Flip Trade Snipes must report `total_targets == 4` (not 7!)
+    let ring_spec = CraftSpec::load(&root.join("examples/poe2_catalyst_ring_flip.toml")).unwrap();
+    let ring_sol = svc
+        .solve(&SolveRequest {
+            spec: ring_spec.clone(),
+            repoe_dir: None,
+            budget: ring_spec.risk.budget,
+            max_states_override: Some(12_000),
+            max_policy_rows: 16,
+            include_analytics: true,
+            solver_mode: None,
+        })
+        .expect("Catalyst Ring Flip solve");
+    assert!(
+        !ring_sol.flip_opportunities.is_empty(),
+        "Catalyst Ring Flip must produce Trade Snipe rows"
+    );
+    for f in &ring_sol.flip_opportunities {
+        assert_eq!(
+            f.total_targets, 4,
+            "Catalyst Ring Flip Trade Snipes must count 4 goal targets (not 7 raw clauses), got {}",
+            f.total_targets
+        );
+        assert!(
+            f.hits < 4,
+            "Trade Snipe row should be an incomplete craft (<4 targets), got {}/{}",
+            f.hits,
+            f.total_targets
+        );
+        assert!(
+            !f.status_flags.iter().any(|fl| fl.contains("Unrevealed")),
+            "Trade Snipes must exclude unrevealed held-bone states: {:?}",
+            f.status_flags
+        );
+    }
+}

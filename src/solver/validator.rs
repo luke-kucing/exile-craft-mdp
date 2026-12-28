@@ -442,15 +442,21 @@ pub(crate) fn build_concrete_base_item(pool: &ModPool, spec: &CraftSpec, base: &
     });
     let mut mods = Vec::new();
     for im in &base.initial_mods {
-        let found = pool
-            .all_mods
-            .iter()
-            .filter(|m| {
+        // Match the exact requested buy-in tier (`tier == im.tier_max`) first so a T2 buy-in
+        // does not silently upgrade to T1; otherwise pick the worst legal tier (`<= tier_max`).
+        let candidates = || {
+            pool.all_mods.iter().filter(|m| {
                 (m.primary_group == im.group || m.groups.iter().any(|g| g == &im.group))
                     && im.side.is_none_or(|sd| sd == m.side)
                     && m.tier <= im.tier_max
             })
-            .max_by_key(|m| m.required_level)
+        };
+        let found = candidates()
+            .filter(|m| m.tier == im.tier_max)
+            .min_by_key(|m| m.required_level)
+            .or_else(|| {
+                candidates().max_by_key(|m| (m.tier, std::cmp::Reverse(m.required_level)))
+            })
             .or_else(|| {
                 pool.all_mods
                     .iter()

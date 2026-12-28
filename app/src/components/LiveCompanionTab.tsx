@@ -153,6 +153,67 @@ Adds an Abyss to a Map (implicit)
 6% increased Pack Size
 Area contains 1 additional Abyss`;
 
+function formatBuyInModAsGameLine(
+  group: string,
+  tierMax: number,
+  tags: string
+): string {
+  const isT1 = tierMax <= 1;
+  switch (group) {
+    case "BloodforgedHaunted":
+      return `Haunted by Tormented Spirits${tags}`;
+    case "FireResistance":
+      return `+${isT1 ? 42 : 28}% to Fire Resistance${tags}`;
+    case "ColdResistance":
+      return `+${isT1 ? 42 : 28}% to Cold Resistance${tags}`;
+    case "LightningResistance":
+      return `+${isT1 ? 42 : 28}% to Lightning Resistance${tags}`;
+    case "ChaosResistance":
+      return `+${isT1 ? 26 : 16}% to Chaos Resistance${tags}`;
+    case "IncreasedLife":
+      return `+${isT1 ? 90 : 55} to maximum Life${tags}`;
+    case "IncreasedMana":
+      return `+${isT1 ? 82 : 45} to maximum Mana${tags}`;
+    case "DefencesPercent":
+      return `${isT1 ? 92 : 60}% increased Energy Shield${tags}`;
+    case "BaseLocalDefences":
+      return `+${isT1 ? 52 : 30} to maximum Energy Shield${tags}`;
+    case "LocalPhysicalDamagePercent":
+      return `${isT1 ? 165 : 140}% increased Physical Damage${tags}`;
+    case "LocalAddedPhysicalDamage":
+      return `Adds ${isT1 ? 35 : 24} to ${isT1 ? 65 : 44} Physical Damage${tags}`;
+    case "PhysicalDamage":
+      return `Adds ${isT1 ? 18 : 12} to ${isT1 ? 32 : 22} Physical Damage${tags}`;
+    case "IncreasedAttackSpeed":
+      return `${isT1 ? 15 : 10}% increased Attack Speed${tags}`;
+    case "CastSpeed":
+      return `${isT1 ? 22 : 16}% increased Cast Speed${tags}`;
+    case "ItemFoundRarityIncrease":
+    case "ItemFoundRarityIncreasePrefix":
+      return `${isT1 ? 22 : 14}% increased Rarity of Items found${tags}`;
+    case "LightningSpellLevel":
+      return `+${isT1 ? 5 : 4} to Level of all Lightning Spell Skills${tags}`;
+    case "SpellSkillLevel":
+      return `+${isT1 ? 3 : 2} to Level of all Spell Skills${tags}`;
+    case "TrapSkillLevel":
+      return `+${isT1 ? 4 : 3} to Level of all Trap Skills${tags}`;
+    case "IgniteMagnitude":
+      return `${isT1 ? 42 : 28}% increased Ignite Magnitude${tags}`;
+    case "AilmentMagnitude":
+      return `${isT1 ? 29 : 22}% increased Magnitude of Ailments you inflict${tags}`;
+    case "IncreasedAccuracy":
+      return `+${isT1 ? 280 : 120} to Accuracy Rating${tags}`;
+    case "Intelligence":
+      return `+${isT1 ? 30 : 18} to Intelligence${tags}`;
+    case "Dexterity":
+      return `+${isT1 ? 30 : 18} to Dexterity${tags}`;
+    case "Strength":
+      return `+${isT1 ? 30 : 18} to Strength${tags}`;
+    default:
+      return `${group}T${tierMax}${tags}`;
+  }
+}
+
 function cleanBaseForSpec(spec: CraftSpec): string {
   const cleanName = spec.base_item.split("(")[0].trim();
   const hasNormalPipeline =
@@ -173,7 +234,7 @@ function cleanBaseForSpec(spec: CraftSpec): string {
         m.desecrated ? " (desecrated)" : "",
         m.crafted ? " (crafted)" : "",
       ].join("");
-      return `${m.group}T${m.tier_max}${tags}`;
+      return formatBuyInModAsGameLine(m.group, m.tier_max, tags);
     });
     return `Rarity: ${rarityLabel}\n${cleanName}\n--------\nItem Level: ${spec.ilvl}\n--------\n${lines.join("\n")}`;
   }
@@ -230,6 +291,7 @@ export function LiveCompanionTab({
   const [result, setResult] = useState<NextResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showRawState, setShowRawState] = useState(false);
 
   const activePreset = presets.find((p) => p.id === activePresetId) ?? presets[0];
 
@@ -575,21 +637,44 @@ export function LiveCompanionTab({
               </div>
             </div>
 
-            <PoEItemCard item={result.item} abstractLabel={result.abstract_state_label} />
+            <PoEItemCard
+              item={result.item}
+              abstractLabel={showRawState ? result.abstract_state_label : undefined}
+            />
 
             <div className="card">
               <div className="card-header">
                 <h3 className="card-title">Ranked Legal Next Actions</h3>
-                <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                  Sorted by lowest total remaining EV
-                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      fontSize: 11.5,
+                      color: "var(--muted)",
+                      cursor: "pointer",
+                      userSelect: "none",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={showRawState}
+                      onChange={(e) => setShowRawState(e.target.checked)}
+                    />
+                    Raw solver IDs
+                  </label>
+                  <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                    Sorted by lowest total remaining EV
+                  </span>
+                </div>
               </div>
               <table className="data-table">
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>Action</th>
-                    <th>Click Cost</th>
+                    <th>Click Cost ({prices?.chaos_per_div ? "c" : "d"})</th>
                     <th>Total Rem. EV</th>
                     <th>vs Best</th>
                     <th>Exact Mechanics</th>
@@ -598,13 +683,19 @@ export function LiveCompanionTab({
                 <tbody>
                   {result.advice.slice(0, 12).map((a, idx) => {
                     const delta = a.expected_total_remaining_cost - bestEv;
+                    const cpd = prices?.chaos_per_div;
+                    const uniformClickCost = cpd
+                      ? `${(a.immediate_cost * cpd).toFixed(1)}c`
+                      : `${a.immediate_cost.toFixed(2)}d`;
                     return (
                       <tr key={`${a.action_name}-${idx}`} className={idx === 0 ? "best-row" : ""}>
                         <td className="num" style={{ color: idx === 0 ? "var(--gold-bright)" : "var(--muted)" }}>
                           {idx === 0 ? "★ 1" : idx + 1}
                         </td>
                         <td style={{ fontWeight: idx === 0 ? 700 : 500 }}>{a.action_name}</td>
-                        <td className="num">{formatShort(a.immediate_cost, prices)}</td>
+                        <td className="num" title={formatMulti(a.immediate_cost, prices)}>
+                          {uniformClickCost}
+                        </td>
                         <td className="num" style={{ fontWeight: 600, color: idx === 0 ? "var(--gold-bright)" : "var(--text)" }}>
                           {formatMulti(a.expected_total_remaining_cost, prices)}
                         </td>

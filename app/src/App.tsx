@@ -291,6 +291,7 @@ export function App() {
           <ProfitScannerTab
             presets={presets}
             prices={prices}
+            priceVersion={priceVersion}
             computeMode={computeMode}
             onOpenInPlanner={(presetId) => {
               setPlannerRequest({ presetId, nonce: Date.now() });

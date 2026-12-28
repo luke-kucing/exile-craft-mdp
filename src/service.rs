@@ -3432,7 +3432,7 @@ fn extract_playbook(
         let cur_val = values[cur_sid];
         let mut plateau_visited: HashSet<usize> = HashSet::new();
         let mut plateau_q: VecDeque<(usize, usize, f64)> = VecDeque::new();
-        let mut advancing: HashMap<usize, f64> = HashMap::new();
+        let mut advancing: HashMap<usize, (usize, f64)> = HashMap::new();
         plateau_visited.insert(cur_sid);
         plateau_q.push_back((cur_sid, 0, 1.0));
 
@@ -3446,7 +3446,11 @@ fn extract_playbook(
                 }
                 let nm = pool.goal.goal_progress(&graph.states[nid]);
                 if nm > cur_m && nm < max_hits {
-                    *advancing.entry(nid).or_insert(0.0) += mass * p;
+                    let entry = advancing.entry(nid).or_insert((depth, 0.0));
+                    if depth < entry.0 {
+                        entry.0 = depth;
+                    }
+                    entry.1 += mass * p;
                 } else if nm == cur_m
                     && (graph.states[nid].target_mask & cur_mask) == cur_mask
                     && plateau_visited.insert(nid)
@@ -3470,7 +3474,11 @@ fn extract_playbook(
                     }
                     let nm = pool.goal.goal_progress(&graph.states[nid]);
                     if nm > cur_m && nm < max_hits {
-                        *advancing.entry(nid).or_insert(0.0) += mass * p;
+                        let entry = advancing.entry(nid).or_insert((depth, 0.0));
+                        if depth < entry.0 {
+                            entry.0 = depth;
+                        }
+                        entry.1 += mass * p;
                     } else if nm <= cur_m && pv2.insert(nid) {
                         pq2.push_back((nid, depth + 1, mass * p));
                     }
@@ -3478,11 +3486,13 @@ fn extract_playbook(
             }
         }
 
-        let best_next = advancing.into_iter().min_by(|&(a, pa), &(b, pb)| {
+        let best_next = advancing.into_iter().min_by(|&(a, (da, pa)), &(b, (db, pb))| {
             let sa = &graph.states[a];
             let sb = &graph.states[b];
             let sup_a = (sa.target_mask & cur_mask) == cur_mask;
             let sup_b = (sb.target_mask & cur_mask) == cur_mask;
+            let direct_a = da == 0;
+            let direct_b = db == 0;
             let dec_a = values[a] <= cur_val + 1e-6;
             let dec_b = values[b] <= cur_val + 1e-6;
             let clean_a = sa.blocked_target_mask == 0;
@@ -3491,9 +3501,11 @@ fn extract_playbook(
             let step1_b = pool.goal.goal_progress(sb) == cur_m + 1;
             sup_b
                 .cmp(&sup_a)
+                .then_with(|| direct_b.cmp(&direct_a))
                 .then_with(|| dec_b.cmp(&dec_a))
                 .then_with(|| clean_b.cmp(&clean_a))
                 .then_with(|| step1_b.cmp(&step1_a))
+                .then_with(|| da.cmp(&db))
                 .then_with(|| values[a].total_cmp(&values[b]))
                 .then_with(|| pb.total_cmp(&pa))
         });
@@ -3642,7 +3654,7 @@ fn extract_playbook(
         let note = if p_self > 0.05 {
             let avg_tries = 1.0 / (1.0 - p_self);
             format!(
-                "Repeat ~{avg_tries:.1}x on avg (~{:.2}{unit} to advance)",
+                "~{avg_tries:.1} clicks on avg to change state (~{:.2}{unit})",
                 avg_tries * act.cost
             )
         } else if matches!(act.transition, IndexedTransition::ChoiceRevealWithReroll(_)) {
@@ -3706,7 +3718,7 @@ fn extract_flip_arbitrage(
             continue;
         }
         let v = values[sid];
-        if req_p != 0 && req_s != 0 && !st.has_any_fractured() && !st.has_unrevealed_marks() {
+        if req_p != 0 && req_s != 0 && !st.has_any_fractured() && !st.has_unrevealed_marks() && !st.has_unrevealed_bone() {
             if (st.target_mask & req_p) == req_p
                 && (st.target_mask & req_s) == 0
                 && v < best_finish_suffixes
@@ -3720,11 +3732,14 @@ fn extract_flip_arbitrage(
                 best_finish_prefixes = v;
             }
         }
-        let hits = pool.goal.target_hits(st);
+        let total_goal_targets = pool.goal.goal_target_count();
+        let hits = pool.goal.goal_progress(st);
         let savings = optimal_from_scratch_ev - v;
         if hits >= 1
+            && hits < total_goal_targets
             && st.blocked_target_mask == 0
             && !st.has_unrevealed_marks()
+            && !st.has_unrevealed_bone()
             && savings > 0.05
         {
             let sig = (
@@ -3789,14 +3804,14 @@ fn extract_flip_arbitrage(
     let mut flip_ids: Vec<usize> = best_by_sig.into_values().collect();
     flip_ids.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
 
-    let total_targets = pool.goal.targets.len();
+    let total_targets = pool.goal.goal_target_count();
     let flip_opportunities: Vec<FlipOpportunityRow> = flip_ids
         .into_iter()
         .take(8)
         .map(|sid| {
             let st = &graph.states[sid];
             let v = values[sid];
-            let hits = pool.goal.target_hits(st);
+            let hits = pool.goal.goal_progress(st);
             let act_name = policy[sid]
                 .map(|ai| graph.actions[sid][ai].name.clone())
                 .unwrap_or_else(|| "—".to_string());

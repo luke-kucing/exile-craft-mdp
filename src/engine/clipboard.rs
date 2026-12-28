@@ -375,7 +375,18 @@ fn match_mod_line<'a>(
             .collect();
     }
     if !group_matches.is_empty() {
-        // Prefer numeric range match if numbers are present, else deterministic T1-first sort.
+        // Recognize shorthand tier suffix like `FireResistanceT2` -> requested tier 2.
+        let requested_tier: Option<u32> = clean_lower
+            .rfind('t')
+            .and_then(|idx| {
+                let tail = &clean_lower[idx + 1..];
+                if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+                    tail.parse::<u32>().ok()
+                } else {
+                    None
+                }
+            });
+        // Prefer exact shorthand tier or numeric range match if present, else deterministic T1-first sort.
         group_matches.sort_by(|a, b| {
             let bonus = |m: &ModDef| -> i32 {
                 let mut s = 0;
@@ -384,6 +395,11 @@ fn match_mod_line<'a>(
                 }
                 if is_crafted_tag && m.is_essence_only {
                     s += 50;
+                }
+                if let Some(rt) = requested_tier
+                    && m.tier == rt
+                {
+                    s += 150;
                 }
                 if let (Some(v), Some(st)) = (nums.first().copied(), m.stats.first()) {
                     let lo = st.min.min(st.max);

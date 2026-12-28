@@ -244,7 +244,12 @@ export function VisualPlannerTab({
       setRepoeDir(chosen.repoe_dir);
       setCraftTitle(chosen.title);
       setBudget(chosen.spec.risk?.budget ? String(chosen.spec.risk.budget) : "20");
-      setMaxStates(chosen.spec.risk?.max_states ? String(Math.min(chosen.spec.risk.max_states, 10000)) : "8000");
+      setTargetSellPrice(
+        chosen.suggested_sell_price > 0
+          ? String(Number(chosen.suggested_sell_price.toFixed(2)))
+          : ""
+      );
+      setMaxStates(chosen.spec.risk?.max_states ? String(Math.min(chosen.spec.risk.max_states, 20000)) : "8000");
     }
   }, [presets]);
 
@@ -258,7 +263,12 @@ export function VisualPlannerTab({
       setRepoeDir(chosen.repoe_dir);
       setCraftTitle(chosen.title);
       setBudget(chosen.spec.risk?.budget ? String(chosen.spec.risk.budget) : "20");
-      setMaxStates(chosen.spec.risk?.max_states ? String(Math.min(chosen.spec.risk.max_states, 10000)) : "8000");
+      setTargetSellPrice(
+        chosen.suggested_sell_price > 0
+          ? String(Number(chosen.suggested_sell_price.toFixed(2)))
+          : ""
+      );
+      setMaxStates(chosen.spec.risk?.max_states ? String(Math.min(chosen.spec.risk.max_states, 20000)) : "8000");
       setSolution(null);
       setError(null);
     }
@@ -400,7 +410,10 @@ export function VisualPlannerTab({
     setRepoeDir(p.repoe_dir);
     setCraftTitle(p.title);
     setBudget(p.spec.risk?.budget ? String(p.spec.risk.budget) : "20");
-    setMaxStates(p.spec.risk?.max_states ? String(Math.min(p.spec.risk.max_states, 10000)) : "8000");
+    setTargetSellPrice(
+      p.suggested_sell_price > 0 ? String(Number(p.suggested_sell_price.toFixed(2))) : ""
+    );
+    setMaxStates(p.spec.risk?.max_states ? String(Math.min(p.spec.risk.max_states, 20000)) : "8000");
     setSolution(null);
     setError(null);
   };
@@ -416,6 +429,7 @@ export function VisualPlannerTab({
       !!found?.tags.includes("tower_augment");
     setSelectedPresetId("");
     setRepoeDir(found?.repoe_dir);
+    setTargetSellPrice("");
     if (sameClass) {
       // Preserve Goal Targets, methods, essences & buy-in initial mods when switching within the same class!
       const oldName = spec.base_item;
@@ -1533,9 +1547,43 @@ export function VisualPlannerTab({
 
             <div className="kpi-row" style={{ marginBottom: 0 }}>
               <div className="kpi" style={{ borderColor: "var(--border-gold)" }}>
-                <div className="kpi-label">Optimal Total EV</div>
+                <div
+                  className="kpi-label"
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}
+                >
+                  <span>Optimal Total EV</span>
+                  {solution.entries[0]?.state_capped && (
+                    <button
+                      type="button"
+                      className="badge"
+                      disabled={solving}
+                      onClick={() =>
+                        handleRaiseCapAndSolve(Math.max(25000, solution.entries[0].states * 2))
+                      }
+                      style={{
+                        fontSize: 10,
+                        padding: "1px 6px",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                        background: "rgba(251, 191, 36, 0.16)",
+                        borderColor: "rgba(251, 191, 36, 0.55)",
+                        color: "var(--warn)",
+                      }}
+                      title={`State graph hit the ${solution.entries[0].states.toLocaleString()}-state cap — EV may be an upper bound. Click to re-solve with a higher state cap.`}
+                    >
+                      ⚠ Capped · Raise Cap
+                    </button>
+                  )}
+                </div>
                 <div className="kpi-value num">{formatShort(solution.optimal_total_ev, prices)}</div>
-                <div className="kpi-sub num">{formatMulti(solution.optimal_total_ev, prices)}</div>
+                <div className="kpi-sub num">
+                  {formatMulti(solution.optimal_total_ev, prices)}
+                  {solution.entries[0]?.state_capped && (
+                    <span style={{ color: "var(--warn)", marginLeft: 6 }}>
+                      (hit {solution.entries[0].states.toLocaleString()}-state cap)
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="kpi">
                 <div className="kpi-label">Best Starting Base</div>

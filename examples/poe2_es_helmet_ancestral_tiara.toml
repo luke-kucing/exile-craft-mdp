@@ -106,4 +106,4 @@ risk_aversion_lambda = 0.05
 monte_carlo_rollouts = 10000
 weight_sensitivity_pct = 15.0
 weight_sensitivity_trials = 0
-max_states = 8000
+max_states = 16000

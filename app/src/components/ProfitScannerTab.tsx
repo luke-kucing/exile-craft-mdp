@@ -7,17 +7,26 @@ import type { ComputeMode, PresetSummary, PriceSnapshot, ProfitScanRow } from ".
 interface Props {
   presets: PresetSummary[];
   prices: PriceSnapshot | null;
+  priceVersion?: number;
   computeMode: ComputeMode;
   onOpenInPlanner: (presetId: string) => void;
 }
 
-export function ProfitScannerTab({ presets, prices, computeMode, onOpenInPlanner }: Props) {
+export function ProfitScannerTab({
+  presets,
+  prices,
+  priceVersion = 0,
+  computeMode,
+  onOpenInPlanner,
+}: Props) {
   const poe2Presets = presets.filter((p) => p.game === "poe2");
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [sellPrices, setSellPrices] = useState<Record<string, number>>({});
   const [maxStates, setMaxStates] = useState(8000);
   const [rows, setRows] = useState<ProfitScanRow[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [wasCancelled, setWasCancelled] = useState(false);
+  const [scannedPriceVersion, setScannedPriceVersion] = useState<number>(0);
   const [completedCount, setCompletedCount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -60,6 +69,7 @@ export function ProfitScannerTab({ presets, prices, computeMode, onOpenInPlanner
 
   const handleCancel = () => {
     cancelRef.current = true;
+    setWasCancelled(true);
   };
 
   const runScan = async () => {
@@ -67,6 +77,8 @@ export function ProfitScannerTab({ presets, prices, computeMode, onOpenInPlanner
     if (selected.length === 0) return;
 
     cancelRef.current = false;
+    setWasCancelled(false);
+    setScannedPriceVersion(priceVersion);
     setScanning(true);
     setError(null);
     setRows([]);
@@ -233,7 +245,7 @@ export function ProfitScannerTab({ presets, prices, computeMode, onOpenInPlanner
               <span>
                 {scanning
                   ? `Scanning ${completedCount} of ${totalCount} crafts (${pct}%)…`
-                  : cancelRef.current
+                  : wasCancelled
                     ? `Cancelled after ${completedCount} of ${totalCount} crafts`
                     : `Completed ${completedCount} of ${totalCount} crafts`}
               </span>
@@ -316,15 +328,42 @@ export function ProfitScannerTab({ presets, prices, computeMode, onOpenInPlanner
 
       {error && <div className="err-box">{error}</div>}
 
+      {rows.length > 0 && !scanning && priceVersion !== scannedPriceVersion && (
+        <div
+          className="warn-box"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
+          <span>Live prices changed since this profit scan ran — EVs and ROI below may be stale.</span>
+          <button className="btn btn-sm btn-primary" onClick={runScan}>
+            <Play size={12} /> Re-scan Now
+          </button>
+        </div>
+      )}
+
       {rows.length > 0 && (
         <div className="card">
           <div className="card-header">
             <h3 className="card-title">
               Profit Ranking ({rows.length}
-              {scanning ? `/${totalCount}` : ""} crafts)
+              {scanning || wasCancelled ? `/${totalCount}` : ""} crafts)
             </h3>
-            <span className="num" style={{ fontSize: 12, color: "var(--good)" }}>
-              {scanning ? "Updating live…" : `Completed in ${(elapsedMs / 1000).toFixed(2)}s`}
+            <span
+              className="num"
+              style={{
+                fontSize: 12,
+                color: wasCancelled && !scanning ? "var(--warn)" : "var(--good)",
+              }}
+            >
+              {scanning
+                ? "Updating live…"
+                : wasCancelled
+                  ? `Cancelled after ${rows.length}/${totalCount} (${(elapsedMs / 1000).toFixed(2)}s)`
+                  : `Completed in ${(elapsedMs / 1000).toFixed(2)}s`}
             </span>
           </div>
 
