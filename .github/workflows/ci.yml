@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-and-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: app/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check core crate and server
+        run: cargo check --all-targets --features server
+
+      - name: Sync RePoE dataset for test suite
+        run: cargo run --release --bin exile-craft-mdp -- sync-data --game poe2 --league "Conquerors of Wraeclast" --skip-prices --force
+
+      - name: Run full Rust test suite (release)
+        run: cargo test --release
+
+      - name: Build WASM solver
+        run: cargo build --release --target wasm32-unknown-unknown --no-default-features --features wasm --lib
+
+      - name: Install frontend dependencies & build UI
+        working-directory: app
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build

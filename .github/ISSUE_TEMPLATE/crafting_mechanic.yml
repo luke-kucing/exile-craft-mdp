@@ -1,0 +1,35 @@
+name: Crafting Mechanic / Feature Request
+description: Request a new PoE2/PoE1 currency, omen, essence, tablet rule, preset, or UI feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game
+      options:
+        - Path of Exile 2
+        - Path of Exile 1
+        - Both
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What crafting mechanic, preset, or UX improvement would you like to see?
+    validations:
+      required: true
+
+  - type: textarea
+    id: rules_source
+    attributes:
+      label: Exact Game Rules & Sources (for crafting mechanics)
+      description: Link PoE2DB, wiki, or patch notes confirming exact legality, affix pools, weights, or level floors.
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Example Craft / Use Case
+      description: What item or profit craft does this unlock?

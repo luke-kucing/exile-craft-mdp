@@ -1,6 +1,10 @@
-# `exile-craft-mdp`
+# ExileCraft Studio (`exile-craft-mdp`)
 
-A fast, RePoE-native **Stochastic Shortest Path (SSP) Markov Decision Process** crafting optimizer for **Path of Exile 1** and **Path of Exile 2**, written in Rust.
+[![CI](https://github.com/luke-kucing/exile-craft-mdp/actions/workflows/ci.yml/badge.svg)](https://github.com/luke-kucing/exile-craft-mdp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/luke-kucing/exile-craft-mdp)](https://github.com/luke-kucing/exile-craft-mdp/releases)
+
+A fast, RePoE-native **Stochastic Shortest Path (SSP) Markov Decision Process** crafting optimizer and desktop overlay HUD for **Path of Exile 1** and **Path of Exile 2**, written in Rust.
 
 ## Key Capabilities
 
@@ -73,6 +77,10 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 - **Build Environment:** Releases are built exclusively from tagged commits on GitHub-hosted `windows-latest` runners via `.github/workflows/release-windows.yml`.
 - **Privacy:** ExileCraft Studio runs completely locally and does not collect telemetry. Network requests are limited to user-triggered live price/data syncs (`poe.ninja`, `repoe-fork/repoe`) and optional PoE2 Trade search link generation (`pathofexile.com`).
 
-## License
+## License & Community
 
-MIT — see [LICENSE](LICENSE).
+- **License:** MIT — see [LICENSE](LICENSE)
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and run `make help` for common dev/build/test commands
+- **Security:** See [SECURITY.md](SECURITY.md)
+- **Changelog:** See [CHANGELOG.md](CHANGELOG.md)
+- **Code of Conduct:** See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)

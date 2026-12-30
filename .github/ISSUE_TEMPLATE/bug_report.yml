@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a bug in the solver, crafting rules, clipboard parser, or desktop/overlay UI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Overlay HUD / Clipboard Parser
+        - Visual Craft Planner / Playbook
+        - Craft Emulator
+        - Profit Scanner
+        - MDP Solver / Crafting Mechanics
+        - Windows Installer / Desktop App
+        - CLI / Web Server
+    validations:
+      required: true
+
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game & Version
+      options:
+        - Path of Exile 2 (1.0.x)
+        - Path of Exile 1
+        - Both / N/A
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version / Commit
+      placeholder: "e.g. v0.1.1 (Windows Installer) or git commit hash"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: item_or_spec
+    attributes:
+      label: Pasted Item Text / Preset / Craft Spec (optional)
+      description: If this happened on a specific item or preset, paste the in-game Ctrl+C item text or TOML here.
+      render: text

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Windows Downloads & Releases
+    url: https://github.com/luke-kucing/exile-craft-mdp/releases
+    about: Download the latest pre-built Windows installer or portable build.
+  - name: Contributing Guide
+    url: https://github.com/luke-kucing/exile-craft-mdp/blob/main/CONTRIBUTING.md
+    about: Local setup, architecture overview, and how to run tests.
