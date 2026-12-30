@@ -321,6 +321,38 @@ fn read_system_clipboard(app: AppHandle) -> Result<String, String> {
     app.clipboard().read_text().map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Only http(s) URLs can be opened externally".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    Ok(())
+}
+
 fn push_clipboard_to_windows(app: &AppHandle, show_overlay: bool) {
     if let Ok(text) = app.clipboard().read_text() {
         if !text.trim().is_empty() {
@@ -449,6 +481,7 @@ fn main() {
             set_clipboard_watch,
             get_overlay_status,
             read_system_clipboard,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ExileCraft Studio");

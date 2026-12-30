@@ -232,7 +232,11 @@ export function App() {
           <div
             className="rate-pill"
             style={{ gap: 4, padding: "3px 6px" }}
-            title="Choose where MDP crafting solves execute: Local Server (multi-threaded) or Client WASM Web Worker (zero server load)"
+            title={
+              isTauriDesktop()
+                ? "Native: multi-threaded Rust on your CPU (fastest). WASM: single-threaded in-browser WebAssembly worker."
+                : "Server: multi-threaded backend Rust solver (fastest). WASM: client-side WebAssembly Web Worker (zero server CPU load)."
+            }
           >
             <Cpu size={13} color={computeMode === "wasm" ? "var(--good)" : "var(--muted)"} />
             <span style={{ fontSize: 11, color: "var(--muted)", marginRight: 2 }}>Compute:</span>
@@ -242,7 +246,7 @@ export function App() {
               style={{ padding: "2px 7px", fontSize: 11 }}
               onClick={() => handleComputeModeChange("server")}
             >
-              Server
+              {isTauriDesktop() ? "Native" : "Server"}
             </button>
             <button
               type="button"

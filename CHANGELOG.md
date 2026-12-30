@@ -4,6 +4,13 @@ All notable changes to **ExileCraft Studio (`exile-craft-mdp`)** are documented 
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-30
+
+### Fixed
+- **Trade / Snipe browser links on Windows Desktop:** Added native `open_external_url` Tauri command so Trade Snipe, Buy-In Trade, and HUD Check Trade buttons open directly in your default web browser (fixing WebView2 blocking `window.open` / `target="_blank"`).
+- **Mod search for `+skills` & RePoE stats:** Upgraded mod search across Visual Planner, Live Companion, and Overlay HUD to tokenize symbols (`+`, `%`), tolerate plural/singular (`+skills` → `skill`), and search underlying RePoE stat IDs (`spell_skill_gem_level_+`, `minion_skill_gem_level_+`, `projectile_skill_gem_level_+`, `melee_skill_gem_level_+`).
+- **Desktop Compute label:** Clarified `Native` vs `WASM` in the desktop topbar tooltip.
+
 ## [0.1.2] - 2026-12-30
 
 ### Added

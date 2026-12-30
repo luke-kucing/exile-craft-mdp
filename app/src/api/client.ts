@@ -347,6 +347,14 @@ export const api = {
     throw new Error("Clipboard read unavailable in this browser context");
   },
 
+  async openExternalUrl(url: string): Promise<void> {
+    if (isTauriDesktop()) {
+      await invoke<void>("open_external_url", { url });
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  },
+
   async onClipboardItem(cb: (text: string) => void): Promise<UnlistenFn> {
     if (!isTauriDesktop()) return () => {};
     return listen<string>("clipboard-item", (event) => cb(event.payload));

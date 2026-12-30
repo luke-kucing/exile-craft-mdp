@@ -19,7 +19,7 @@ const MOD_GROUP_ALIASES: Record<string, string> = {
   LocalBaseEvasionRating: "Flat Evasion",
   LocalIncreasedArmourPercent: "% Armour",
   LocalBaseArmour: "Flat Armour",
-  IncreaseSocketedGemLevel: "+ Skill Gem Levels",
+  IncreaseSocketedGemLevel: "+Skills (Spell / Melee / Proj / Minion)",
   SpellSkillGemLevel: "+ Spell Skill Levels",
   AllSkillGemLevel: "+ All Skill Levels",
   ProjectileSkillGemLevel: "+ Projectile Skill Levels",
@@ -72,4 +72,58 @@ export function formatModGroup(group: string): string {
     .replace(/\s+/g, " ")
     .trim();
   return spaced || group;
+}
+
+/**
+ * Token-aware mod search across internal group IDs, human-friendly aliases,
+ * tags, tier names, and underlying RePoE stat IDs (e.g. "+skills", "spell skills",
+ * "minion", "projectile", "es", "fire res").
+ */
+export function matchesModSearch(
+  g: {
+    group: string;
+    side: string;
+    tags?: string[];
+    tiers?: Array<{ name?: string; stats?: Array<{ id?: string }> }>;
+  },
+  query: string
+): boolean {
+  const raw = query.trim().toLowerCase();
+  if (!raw) return true;
+
+  const haystackParts: string[] = [
+    g.group.toLowerCase(),
+    formatModGroup(g.group).toLowerCase(),
+    g.side.toLowerCase(),
+  ];
+  if (g.tags) {
+    for (const t of g.tags) haystackParts.push(t.toLowerCase());
+  }
+  if (g.tiers) {
+    for (const t of g.tiers) {
+      if (t.name) haystackParts.push(t.name.toLowerCase());
+      if (t.stats) {
+        for (const s of t.stats) {
+          if (s.id) haystackParts.push(s.id.toLowerCase().replace(/_/g, " "));
+        }
+      }
+    }
+  }
+  const haystack = haystackParts.join(" ");
+  if (haystack.includes(raw)) return true;
+
+  // Tokenize stripping leading +/-/% symbols and tolerate singular/plural ("skills" -> "skill")
+  const tokens = raw
+    .replace(/[+%/_-]+/g, " ")
+    .split(/\s+/)
+    .filter((tok) => tok.length > 0);
+  if (tokens.length === 0) return true;
+
+  return tokens.every((tok) => {
+    if (haystack.includes(tok)) return true;
+    if (tok.length > 3 && tok.endsWith("s") && haystack.includes(tok.slice(0, -1))) {
+      return true;
+    }
+    return false;
+  });
 }

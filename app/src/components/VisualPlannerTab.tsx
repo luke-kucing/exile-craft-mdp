@@ -21,7 +21,7 @@ import {
   Wand2,
   Layers,
 } from "lucide-react";
-import { api, formatMulti, formatShort } from "../api/client";
+import { api, formatMulti, formatShort, isTauriDesktop } from "../api/client";
 import { wasmSolveCraft } from "../api/wasmClient";
 import type {
   AffixSide,
@@ -41,7 +41,7 @@ import type {
   StateModTag,
   TradeSearchResponse,
 } from "../types";
-import { formatModGroup } from "../utils/modFormat";
+import { formatModGroup, matchesModSearch } from "../utils/modFormat";
 import { BuyInEditorModal } from "./BuyInEditorModal";
 import { RiskChart } from "./RiskChart";
 import { SavedCraftsBar } from "./SavedCraftsBar";
@@ -388,12 +388,7 @@ export function VisualPlannerTab({
       if (modFilter === "bloodforged" && !g.is_bloodforged) return false;
       if (tagFilter && !g.tags.includes(tagFilter)) return false;
       if (!q) return true;
-      return (
-        g.group.toLowerCase().includes(q) ||
-        formatModGroup(g.group).toLowerCase().includes(q) ||
-        g.tags.some((t) => t.toLowerCase().includes(q)) ||
-        g.tiers.some((t) => t.name.toLowerCase().includes(q))
-      );
+      return matchesModSearch(g, q);
     });
   }, [baseMods, modSearch, modFilter, tagFilter]);
 
@@ -676,7 +671,7 @@ export function VisualPlannerTab({
 
   const openTradeForSnipe = async (key: string, f: FlipOpportunityRow, applyPriceCap: boolean) => {
     if (!spec) return;
-    const win = window.open("about:blank", "_blank");
+    const win = isTauriDesktop() ? null : window.open("about:blank", "_blank");
     setTradeLoadingKey(key);
     setError(null);
     try {
@@ -696,8 +691,12 @@ export function VisualPlannerTab({
         repoe_dir: repoeDir,
       });
       setTradeLinks((prev) => ({ ...prev, [key]: resp }));
-      if (win) {
+      if (isTauriDesktop()) {
+        await api.openExternalUrl(resp.url);
+      } else if (win) {
         win.location.href = resp.url;
+      } else {
+        await api.openExternalUrl(resp.url);
       }
     } catch (e) {
       if (win) win.close();
@@ -719,7 +718,7 @@ export function VisualPlannerTab({
       crafted: !!im.crafted,
       blocked: false,
     }));
-    const win = window.open("about:blank", "_blank");
+    const win = isTauriDesktop() ? null : window.open("about:blank", "_blank");
     setTradeLoadingKey(key);
     setError(null);
     try {
@@ -734,8 +733,12 @@ export function VisualPlannerTab({
         repoe_dir: repoeDir,
       });
       setTradeLinks((prev) => ({ ...prev, [key]: resp }));
-      if (win) {
+      if (isTauriDesktop()) {
+        await api.openExternalUrl(resp.url);
+      } else if (win) {
         win.location.href = resp.url;
+      } else {
+        await api.openExternalUrl(resp.url);
       }
     } catch (e) {
       if (win) win.close();
@@ -2039,8 +2042,14 @@ export function VisualPlannerTab({
                                       target="_blank"
                                       rel="noreferrer"
                                       className="badge badge-desecrated num"
-                                      style={{ textDecoration: "none" }}
+                                      style={{ textDecoration: "none", cursor: "pointer" }}
                                       title={tooltipParts.join("\n")}
+                                      onClick={(e) => {
+                                        if (isTauriDesktop()) {
+                                          e.preventDefault();
+                                          void api.openExternalUrl(tl.url);
+                                        }
+                                      }}
                                     >
                                       {tl.total} listed{tl.cheapest_price ? ` · min ${tl.cheapest_price}` : ""} ↗
                                     </a>
@@ -2133,8 +2142,14 @@ export function VisualPlannerTab({
                                       target="_blank"
                                       rel="noreferrer"
                                       className="badge badge-desecrated num"
-                                      style={{ textDecoration: "none", fontSize: 10.5 }}
+                                      style={{ textDecoration: "none", fontSize: 10.5, cursor: "pointer" }}
                                       title={tooltipParts.join("\n")}
+                                      onClick={(e) => {
+                                        if (isTauriDesktop()) {
+                                          e.preventDefault();
+                                          void api.openExternalUrl(tl.url);
+                                        }
+                                      }}
                                     >
                                       {tl.total} listed
                                       {tl.cheapest_price ? ` · ${tl.cheapest_price}` : ""} ↗

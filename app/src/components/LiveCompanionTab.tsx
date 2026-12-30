@@ -22,6 +22,7 @@ import type {
   StateModTag,
 } from "../types";
 import { PoEItemCard } from "./PoEItemCard";
+import { formatModGroup, matchesModSearch } from "../utils/modFormat";
 
 const SAMPLE_GLOVES = `Item Class: Gloves
 Rarity: Rare
@@ -501,7 +502,7 @@ export function LiveCompanionTab({
           ? `Market floor: ${resp.cheapest_price} (${resp.total} listed)`
           : `${resp.total} listed on Trade`
       );
-      window.open(resp.url, "_blank", "noopener,noreferrer");
+      await api.openExternalUrl(resp.url);
     } catch (e) {
       setTradeStatus(e instanceof Error ? e.message : "Trade lookup failed");
     }
@@ -509,9 +510,8 @@ export function LiveCompanionTab({
 
   const filteredDetectedMods = useMemo(() => {
     if (!detectedSpec) return [];
-    const q = modSearch.trim().toLowerCase();
     return detectedSpec.inspected.mod_groups
-      .filter((g) => !q || g.group.toLowerCase().includes(q) || g.side.includes(q))
+      .filter((g) => matchesModSearch(g, modSearch))
       .slice(0, 24);
   }, [detectedSpec, modSearch]);
 
@@ -798,7 +798,7 @@ export function LiveCompanionTab({
                               >
                                 {g.side === "prefix" ? "P" : "S"}
                               </strong>
-                              {g.group}
+                              {formatModGroup(g.group)}
                             </span>
                             <span style={{ color: "var(--muted)" }}>
                               {picked ? "✓ Target" : `${g.tiers.length} tiers`}

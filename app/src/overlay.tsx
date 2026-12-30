@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import "./styles.css";
 import { api, formatMulti, formatShort, isTauriDesktop } from "./api/client";
+import { formatModGroup, matchesModSearch } from "./utils/modFormat";
 import type {
   CraftSpec,
   InspectClipboardResponse,
@@ -305,7 +306,7 @@ function OverlayHud() {
         ? `Trade floor: ${resp.cheapest_price} (${resp.total} listed)`
         : `${resp.total} listed on Trade`;
       setTradeHint(priceMsg);
-      window.open(resp.url, "_blank", "noopener,noreferrer");
+      await api.openExternalUrl(resp.url);
     } catch (e) {
       setTradeHint(e instanceof Error ? e.message : "Trade lookup unavailable");
     } finally {
@@ -342,9 +343,8 @@ function OverlayHud() {
 
   const filteredModGroups = useMemo(() => {
     if (!inspected) return [];
-    const q = modQuery.trim().toLowerCase();
     return inspected.mod_groups
-      .filter((g) => !q || g.group.toLowerCase().includes(q) || g.side.includes(q))
+      .filter((g) => matchesModSearch(g, modQuery))
       .slice(0, 24);
   }, [inspected, modQuery]);
 
@@ -687,7 +687,7 @@ function OverlayHud() {
                             >
                               {g.side === "prefix" ? "P" : "S"}
                             </strong>
-                            {g.group}
+                            {formatModGroup(g.group)}
                           </span>
                           <span style={{ color: "var(--muted)", fontSize: 10 }}>
                             {picked ? "✓ Added" : `${g.tiers.length}T`}
