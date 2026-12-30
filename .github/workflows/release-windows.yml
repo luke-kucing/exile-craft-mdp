@@ -151,4 +151,7 @@ jobs:
                - Includes the transparent always-on-top PoE2 HUD overlay (`Ctrl+Shift+D`) with auto-detect `Ctrl+C` custom goal builder (`Ctrl+Shift+E`).
             2. **Portable Web App (`ExileCraft-Studio-Windows-Portable.zip`)**:
                - Unzip anywhere and double-click `Launch-ExileCraft.bat` to open ExileCraft Studio in Chrome/Edge.
+
+            ---
+            *Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).*
           files: release-assets/*
