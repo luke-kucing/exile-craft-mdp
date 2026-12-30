@@ -3,6 +3,8 @@
 /app/dist
 /app/src-tauri/target
 /app/src-tauri/gen
+/app/src-tauri/resources/data
+/app/src-tauri/resources/examples
 /data/live/repoe
 /data/craftbench
 /data/live/base_items.json

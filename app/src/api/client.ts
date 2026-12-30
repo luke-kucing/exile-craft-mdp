@@ -147,14 +147,16 @@ export const api = {
     buy_in_index?: number;
     item_override?: ConcreteItem;
   }): Promise<EmulateResponse> {
+    const req = {
+      spec: params.spec,
+      repoe_dir: params.repoe_dir ?? null,
+      buy_in_index: params.buy_in_index ?? 0,
+      item_override: params.item_override ?? null,
+    };
+    if (isTauriDesktop()) return invoke<EmulateResponse>("emulate_init", { req });
     return httpJson<EmulateResponse>("/api/emulate/init", {
       method: "POST",
-      body: JSON.stringify({
-        spec: params.spec,
-        repoe_dir: params.repoe_dir ?? null,
-        buy_in_index: params.buy_in_index ?? 0,
-        item_override: params.item_override ?? null,
-      }),
+      body: JSON.stringify(req),
     });
   },
 
@@ -170,20 +172,22 @@ export const api = {
     reveal_side?: "prefix" | "suffix";
     reveal_floor_ilvl?: number;
   }): Promise<EmulateResponse> {
+    const req = {
+      spec: params.spec,
+      repoe_dir: params.repoe_dir ?? null,
+      buy_in_index: params.buy_in_index ?? 0,
+      item: params.item,
+      action_name: params.action_name,
+      interactive_reveal: params.interactive_reveal ?? true,
+      reveal_pick: params.reveal_pick ?? null,
+      reroll_echoes: params.reroll_echoes ?? false,
+      reveal_side: params.reveal_side ?? null,
+      reveal_floor_ilvl: params.reveal_floor_ilvl ?? null,
+    };
+    if (isTauriDesktop()) return invoke<EmulateResponse>("emulate_step", { req });
     return httpJson<EmulateResponse>("/api/emulate/step", {
       method: "POST",
-      body: JSON.stringify({
-        spec: params.spec,
-        repoe_dir: params.repoe_dir ?? null,
-        buy_in_index: params.buy_in_index ?? 0,
-        item: params.item,
-        action_name: params.action_name,
-        interactive_reveal: params.interactive_reveal ?? true,
-        reveal_pick: params.reveal_pick ?? null,
-        reroll_echoes: params.reroll_echoes ?? false,
-        reveal_side: params.reveal_side ?? null,
-        reveal_floor_ilvl: params.reveal_floor_ilvl ?? null,
-      }),
+      body: JSON.stringify(req),
     });
   },
 
@@ -194,15 +198,17 @@ export const api = {
     item: ConcreteItem;
     max_steps?: number;
   }): Promise<EmulateAutoRunResponse> {
+    const req = {
+      spec: params.spec,
+      repoe_dir: params.repoe_dir ?? null,
+      buy_in_index: params.buy_in_index ?? 0,
+      item: params.item,
+      max_steps: params.max_steps ?? 400,
+    };
+    if (isTauriDesktop()) return invoke<EmulateAutoRunResponse>("emulate_auto_run", { req });
     return httpJson<EmulateAutoRunResponse>("/api/emulate/auto-run", {
       method: "POST",
-      body: JSON.stringify({
-        spec: params.spec,
-        repoe_dir: params.repoe_dir ?? null,
-        buy_in_index: params.buy_in_index ?? 0,
-        item: params.item,
-        max_steps: params.max_steps ?? 400,
-      }),
+      body: JSON.stringify(req),
     });
   },
 
@@ -219,21 +225,23 @@ export const api = {
     spec?: CraftSpec;
     repoe_dir?: string;
   }): Promise<TradeSearchResponse> {
+    const req = {
+      base_item: params.base_item,
+      ilvl: params.ilvl,
+      league: params.league ?? null,
+      mod_tags: params.mod_tags,
+      min_open_prefixes: params.min_open_prefixes ?? 0,
+      min_open_suffixes: params.min_open_suffixes ?? 0,
+      max_price_div: params.max_price_div ?? null,
+      instant_buyout_only: params.instant_buyout_only ?? true,
+      uncorrupted_only: params.uncorrupted_only ?? true,
+      spec: params.spec ?? null,
+      repoe_dir: params.repoe_dir ?? null,
+    };
+    if (isTauriDesktop()) return invoke<TradeSearchResponse>("create_trade_search_link", { req });
     return httpJson<TradeSearchResponse>("/api/trade/search-link", {
       method: "POST",
-      body: JSON.stringify({
-        base_item: params.base_item,
-        ilvl: params.ilvl,
-        league: params.league ?? null,
-        mod_tags: params.mod_tags,
-        min_open_prefixes: params.min_open_prefixes ?? 0,
-        min_open_suffixes: params.min_open_suffixes ?? 0,
-        max_price_div: params.max_price_div ?? null,
-        instant_buyout_only: params.instant_buyout_only ?? true,
-        uncorrupted_only: params.uncorrupted_only ?? true,
-        spec: params.spec ?? null,
-        repoe_dir: params.repoe_dir ?? null,
-      }),
+      body: JSON.stringify(req),
     });
   },
 
@@ -243,14 +251,16 @@ export const api = {
     ilvl?: number;
     method_mode?: "auto" | "budget" | "full";
   }): Promise<CompileGoalResponse> {
+    const req = {
+      prompt: params.prompt,
+      current_base: params.current_base ?? null,
+      ilvl: params.ilvl ?? null,
+      method_mode: params.method_mode ?? "auto",
+    };
+    if (isTauriDesktop()) return invoke<CompileGoalResponse>("compile_natural_goal", { req });
     return httpJson<CompileGoalResponse>("/api/goal/compile", {
       method: "POST",
-      body: JSON.stringify({
-        prompt: params.prompt,
-        current_base: params.current_base ?? null,
-        ilvl: params.ilvl ?? null,
-        method_mode: params.method_mode ?? "auto",
-      }),
+      body: JSON.stringify(req),
     });
   },
 

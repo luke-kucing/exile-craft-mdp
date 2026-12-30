@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use exile_craft_mdp::data::spec::CraftSpec;
 use exile_craft_mdp::service::{
-    BaseItemCatalogEntry, BaseModsResponse, CraftService, NextRequest, NextResponse,
-    PresetSummary, PriceSnapshot, ProfitScanRequest, ProfitScanResponse, SolveRequest,
-    SolveResponse, SyncPricesRequest,
+    BaseItemCatalogEntry, BaseModsResponse, CompileGoalRequest, CompileGoalResponse, CraftService,
+    EmulateAutoRunRequest, EmulateAutoRunResponse, EmulateInitRequest, EmulateResponse,
+    EmulateStepRequest, NextRequest, NextResponse, PresetSummary, PriceSnapshot,
+    ProfitScanRequest, ProfitScanResponse, SolveRequest, SolveResponse, SyncPricesRequest,
+    TradeSearchRequest, TradeSearchResponse, WasmDatasetBundle,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -123,6 +125,78 @@ async fn advise_next(
 }
 
 #[tauri::command]
+async fn emulate_init(
+    state: State<'_, DesktopState>,
+    req: EmulateInitRequest,
+) -> Result<EmulateResponse, String> {
+    let svc = Arc::clone(&state.svc);
+    tokio::task::spawn_blocking(move || svc.emulate_init(&req))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn emulate_step(
+    state: State<'_, DesktopState>,
+    req: EmulateStepRequest,
+) -> Result<EmulateResponse, String> {
+    let svc = Arc::clone(&state.svc);
+    tokio::task::spawn_blocking(move || svc.emulate_step(&req))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn emulate_auto_run(
+    state: State<'_, DesktopState>,
+    req: EmulateAutoRunRequest,
+) -> Result<EmulateAutoRunResponse, String> {
+    let svc = Arc::clone(&state.svc);
+    tokio::task::spawn_blocking(move || svc.emulate_auto_run(&req))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn compile_natural_goal(
+    state: State<'_, DesktopState>,
+    req: CompileGoalRequest,
+) -> Result<CompileGoalResponse, String> {
+    let svc = Arc::clone(&state.svc);
+    tokio::task::spawn_blocking(move || svc.compile_natural_goal(&req))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn create_trade_search_link(
+    state: State<'_, DesktopState>,
+    req: TradeSearchRequest,
+) -> Result<TradeSearchResponse, String> {
+    let svc = Arc::clone(&state.svc);
+    tokio::task::spawn_blocking(move || svc.create_trade_search_link(&req))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn get_wasm_dataset_bundle(
+    state: State<'_, DesktopState>,
+    repoe_dir: Option<String>,
+) -> Result<WasmDatasetBundle, String> {
+    let svc = Arc::clone(&state.svc);
+    tokio::task::spawn_blocking(move || svc.wasm_dataset_bundle(repoe_dir.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 async fn profit_scan(
     state: State<'_, DesktopState>,
     req: ProfitScanRequest,
@@ -228,11 +302,18 @@ fn push_clipboard_to_windows(app: &AppHandle, show_overlay: bool) {
     }
 }
 
+fn resolve_tauri_root(app: &tauri::App) -> std::path::PathBuf {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        for cand in [res_dir.join("resources"), res_dir.clone()] {
+            if cand.join("examples").is_dir() && cand.join("data").is_dir() {
+                return cand;
+            }
+        }
+    }
+    CraftService::discover_root()
+}
+
 fn main() {
-    let root_dir = CraftService::discover_root();
-    let svc = Arc::new(
-        CraftService::new(root_dir).expect("failed to initialize ExileCraft CraftService"),
-    );
     let watch_clipboard = Arc::new(AtomicBool::new(true));
     let last_clip = Arc::new(Mutex::new(String::new()));
     let active_preset_id = Arc::new(Mutex::new(None));
@@ -243,12 +324,16 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .manage(DesktopState {
-            svc,
-            watch_clipboard,
-            active_preset_id,
-        })
         .setup(move |app| {
+            let root_dir = resolve_tauri_root(app);
+            let svc = Arc::new(
+                CraftService::new(root_dir).expect("failed to initialize ExileCraft CraftService"),
+            );
+            app.manage(DesktopState {
+                svc,
+                watch_clipboard,
+                active_preset_id,
+            });
             // Register cross-platform hotkeys (Windows + macOS).
             let handle_toggle = app.handle().clone();
             let _ = app.global_shortcut().on_shortcut(
@@ -311,6 +396,12 @@ fn main() {
             sync_live_prices,
             solve_craft,
             advise_next,
+            emulate_init,
+            emulate_step,
+            emulate_auto_run,
+            compile_natural_goal,
+            create_trade_search_link,
+            get_wasm_dataset_bundle,
             profit_scan,
             spec_to_toml,
             spec_from_toml,

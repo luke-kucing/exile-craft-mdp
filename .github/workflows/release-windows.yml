@@ -1,0 +1,115 @@
+name: Build Windows Installer & Portable Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to create or update (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: app/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build CLI & sync full PoE2 1.0 RePoE + live poe.ninja prices
+        shell: pwsh
+        run: |
+          cargo build --release --bin exile-craft-mdp
+          .\target\release\exile-craft-mdp.exe sync-data --game poe2 --league "Conquerors of Wraeclast" --force
+
+      - name: Build WASM solver & frontend bundle
+        shell: pwsh
+        run: |
+          cargo build --release --target wasm32-unknown-unknown --no-default-features --features wasm --lib
+          New-Item -ItemType Directory -Force -Path app/public/wasm | Out-Null
+          Copy-Item target/wasm32-unknown-unknown/release/exile_craft_mdp.wasm app/public/wasm/exile_craft_mdp.wasm -Force
+          Push-Location app
+          npm ci
+          npm run build
+          Pop-Location
+
+      - name: Stage data & examples into Tauri resources
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path app/src-tauri/resources | Out-Null
+          Copy-Item -Recurse -Force data app/src-tauri/resources/data
+          Copy-Item -Recurse -Force examples app/src-tauri/resources/examples
+
+      - name: Build Tauri Windows NSIS Installer (.exe)
+        shell: pwsh
+        run: |
+          Push-Location app
+          npx tauri build --bundles nsis
+          Pop-Location
+
+      - name: Build Standalone Portable Windows Zip
+        shell: pwsh
+        run: |
+          cargo build --release --features server --bin exile-craft-server
+          $stage = "dist-portable/ExileCraft-Studio"
+          New-Item -ItemType Directory -Force -Path "$stage/app" | Out-Null
+          Copy-Item target/release/exile-craft-server.exe "$stage/exile-craft-server.exe"
+          Copy-Item -Recurse -Force app/dist "$stage/app/dist"
+          Copy-Item -Recurse -Force data "$stage/data"
+          Copy-Item -Recurse -Force examples "$stage/examples"
+          @"
+          @echo off
+          title ExileCraft Studio
+          cd /d "%~dp0"
+          start "" http://127.0.0.1:8787
+          echo Starting ExileCraft Studio on http://127.0.0.1:8787 ...
+          echo Keep this window open while crafting. Press Ctrl+C to stop.
+          exile-craft-server.exe --host 127.0.0.1 --port 8787
+          "@ | Set-Content -Encoding ASCII "$stage/Launch-ExileCraft.bat"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist-portable/ExileCraft-Studio-Windows-Portable.zip" -Force
+
+      - name: Collect release artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Get-ChildItem -Path app/src-tauri/target/release/bundle/nsis -Filter "*.exe" | Copy-Item -Destination release-assets/
+          Copy-Item dist-portable/ExileCraft-Studio-Windows-Portable.zip release-assets/
+          Get-ChildItem release-assets/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          name: "ExileCraft Studio ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }} (Windows)"
+          generate_release_notes: true
+          body: |
+            ### Zero-Dependency Windows Downloads (PoE2 1.0.0 + PoE1)
+
+            Pre-bundled with the full 18,770-mod RePoE catalog and live `poe.ninja` prices — **no Rust, Node.js, or Python required**.
+
+            1. **Desktop App + In-Game Overlay Installer (`ExileCraft Studio_*_x64-setup.exe`)** *(Recommended)*:
+               - Double-click to install (per-user, no admin needed).
+               - Includes the transparent always-on-top PoE2 HUD overlay (`Ctrl+Shift+D`) and live `Ctrl+C` clipboard advisor (`Ctrl+Shift+E`).
+            2. **Portable Web App (`ExileCraft-Studio-Windows-Portable.zip`)**:
+               - Unzip anywhere and double-click `Launch-ExileCraft.bat` to open ExileCraft Studio in Chrome/Edge.
+          files: release-assets/*
