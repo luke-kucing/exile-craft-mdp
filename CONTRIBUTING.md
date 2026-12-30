@@ -44,7 +44,6 @@ app/
 examples/       # Craft preset TOML definitions (PoE2 & PoE1)
 data/           # Bundled RePoE subsets, PoE2 weight tables, and price snapshots
 tests/          # Integration and crafting-mechanics regression tests
-research/       # PoE2-CraftBench benchmarks, analysis scripts, and paper draft
 ```
 
 ## Crafting Rule Accuracy Guidelines

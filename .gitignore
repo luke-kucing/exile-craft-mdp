@@ -13,6 +13,3 @@
 /data/live/prices_*.json
 *.swp
 .DS_Store
-/research/.venv
-/research/results/*/kumo_bundle/*.csv
-/research/results/*/kumo_bundle/*.parquet
