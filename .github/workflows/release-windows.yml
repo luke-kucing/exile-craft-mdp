@@ -62,6 +62,8 @@ jobs:
 
       - name: Build Tauri Windows NSIS Installer (.exe)
         shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           Push-Location app
           npx tauri build --bundles nsis
@@ -92,7 +94,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          Get-ChildItem -Path app/src-tauri/target/release/bundle/nsis -Filter "*.exe" | Copy-Item -Destination release-assets/
+          Get-ChildItem -Path app/src-tauri/target/release/bundle/nsis -Filter "*.exe" | ForEach-Object {
+            $cleanName = $_.Name -replace ' ', '.'
+            Copy-Item $_.FullName -Destination "release-assets/$cleanName" -Force
+          }
           Copy-Item dist-portable/ExileCraft-Studio-Windows-Portable.zip release-assets/
           Get-ChildItem release-assets/
 
@@ -132,8 +137,48 @@ jobs:
         if: steps.signpath_cfg.outputs.enabled == 'true'
         shell: pwsh
         run: |
-          Get-ChildItem -Path signed-assets -Recurse -Filter "*.exe" | Copy-Item -Destination release-assets/ -Force
+          Get-ChildItem -Path signed-assets -Recurse -Filter "*.exe" | ForEach-Object {
+            $cleanName = $_.Name -replace ' ', '.'
+            Copy-Item $_.FullName -Destination "release-assets/$cleanName" -Force
+          }
           Get-ChildItem release-assets/
+
+      - name: Sign final installer for Tauri in-app updater and generate latest.json
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            Write-Host "TAURI_SIGNING_PRIVATE_KEY not set; skipping latest.json generation."
+            exit 0
+          }
+          $exe = Get-ChildItem -Path release-assets -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "No .exe installer found in release-assets" }
+          $tag = $env:RELEASE_TAG
+          $version = $tag.TrimStart('v')
+          Push-Location app
+          npx tauri signer sign --app-version $version $exe.FullName
+          Pop-Location
+          $sigPath = "$($exe.FullName).sig"
+          if (-not (Test-Path $sigPath)) { throw "Expected updater signature at $sigPath" }
+          $sigContent = (Get-Content -Raw $sigPath).Trim()
+          $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $downloadUrl = "https://github.com/$($env:REPO_SLUG)/releases/download/$tag/$($exe.Name)"
+          $manifest = [ordered]@{
+            version = $version
+            notes = "ExileCraft Studio $tag (Windows)"
+            pub_date = $pubDate
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $sigContent
+                url = $downloadUrl
+              }
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "release-assets/latest.json"
+          Get-Content "release-assets/latest.json"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

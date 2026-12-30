@@ -4,6 +4,12 @@ All notable changes to **ExileCraft Studio (`exile-craft-mdp`)** are documented 
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-30
+
+### Added
+- **In-app automatic update checker & 1-click self-updater** (`tauri-plugin-updater` + `tauri-plugin-process`): automatically checks GitHub Releases (`latest.json`) on startup and via the topbar version button, verifies the Ed25519 signature, installs in-place passively, and relaunches.
+- **Seamless in-place NSIS upgrades** (`app/src-tauri/windows/installer.nsi` + `hooks.nsh`): automatically terminates any running instance and upgrades in place without forcing you to uninstall the previous version first.
+
 ## [0.1.1] - 2026-12-30
 
 ### Added

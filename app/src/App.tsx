@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   Sliders,
@@ -8,7 +8,11 @@ import {
   Coins,
   FlaskConical,
   Cpu,
+  Download,
 } from "lucide-react";
+import { getVersion } from "@tauri-apps/api/app";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { api, isTauriDesktop } from "./api/client";
 import { isWasmComputeEnabled, setWasmComputeEnabled, wasmWarmup } from "./api/wasmClient";
 import type {
@@ -48,6 +52,11 @@ export function App() {
   const [showPrices, setShowPrices] = useState(false);
   const [overlayStatus, setOverlayStatus] = useState<OverlayStatus | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const updateCheckedRef = useRef(false);
   const [computeMode, setComputeMode] = useState<ComputeMode>(() =>
     isWasmComputeEnabled() ? "wasm" : "server"
   );
@@ -112,6 +121,67 @@ export function App() {
       setBootError(String(e));
     }
   };
+
+  const handleCheckUpdates = async (silent = false) => {
+    if (!isTauriDesktop() || updating) return;
+    if (!silent) setUpdateStatus("Checking…");
+    try {
+      const update = await check();
+      if (update) {
+        setAvailableUpdate(update);
+        setUpdateStatus(null);
+      } else {
+        setAvailableUpdate(null);
+        if (!silent) {
+          setUpdateStatus("Up to date");
+          window.setTimeout(() => setUpdateStatus(null), 3500);
+        }
+      }
+    } catch (e) {
+      if (!silent) {
+        setUpdateStatus(e instanceof Error ? "Check failed" : "Check failed");
+        window.setTimeout(() => setUpdateStatus(null), 3500);
+      }
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!availableUpdate || updating) return;
+    setUpdating(true);
+    setUpdateStatus("Downloading…");
+    try {
+      let downloaded = 0;
+      let total = 0;
+      await availableUpdate.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? 0;
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (total > 0) {
+            const pct = Math.min(100, Math.round((downloaded / total) * 100));
+            setUpdateStatus(`Updating ${pct}%…`);
+          }
+        } else if (event.event === "Finished") {
+          setUpdateStatus("Installing…");
+        }
+      });
+      await relaunch();
+    } catch (e) {
+      setUpdating(false);
+      setUpdateStatus(null);
+      setBootError(`Update failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    if (isTauriDesktop() && !updateCheckedRef.current) {
+      updateCheckedRef.current = true;
+      void getVersion()
+        .then((v) => setAppVersion(v))
+        .catch(() => {});
+      void handleCheckUpdates(true);
+    }
+  }, []);
 
   const handleToggleClipboardWatch = async (enabled: boolean) => {
     const watching = await api.setClipboardWatch(enabled);
@@ -226,14 +296,44 @@ export function App() {
           </button>
 
           {isTauriDesktop() && (
-            <button
-              className={`btn btn-sm ${overlayStatus?.visible ? "btn-primary" : ""}`}
-              onClick={handleToggleOverlay}
-              title="Toggle transparent always-on-top PoE2 HUD (Cmd/Ctrl+Shift+D)"
-            >
-              <Layers size={13} />
-              {overlayStatus?.visible ? "Overlay ON" : "Overlay HUD"}
-            </button>
+            <>
+              <button
+                className={`btn btn-sm ${overlayStatus?.visible ? "btn-primary" : ""}`}
+                onClick={handleToggleOverlay}
+                title="Toggle transparent always-on-top PoE2 HUD (Cmd/Ctrl+Shift+D)"
+              >
+                <Layers size={13} />
+                {overlayStatus?.visible ? "Overlay ON" : "Overlay HUD"}
+              </button>
+              {availableUpdate ? (
+                <button
+                  className="btn btn-sm btn-primary"
+                  disabled={updating}
+                  onClick={() => void handleInstallUpdate()}
+                  title={`Download and install ExileCraft Studio v${availableUpdate.version} in place`}
+                >
+                  <Download size={13} />
+                  {updating
+                    ? updateStatus ?? "Updating…"
+                    : `Update v${availableUpdate.version}`}
+                </button>
+              ) : (
+                <button
+                  className="btn btn-sm"
+                  disabled={updating}
+                  onClick={() => void handleCheckUpdates(false)}
+                  title="Check GitHub Releases for a newer version of ExileCraft Studio"
+                  style={
+                    updateStatus === "Up to date"
+                      ? { borderColor: "var(--good)", color: "var(--good)" }
+                      : undefined
+                  }
+                >
+                  <Download size={13} />
+                  {updateStatus ?? (appVersion ? `v${appVersion}` : "Updates")}
+                </button>
+              )}
+            </>
           )}
         </div>
       </header>
