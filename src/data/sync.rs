@@ -32,9 +32,21 @@ pub struct SyncOptions {
     pub force: bool,
 }
 
+/// Create a `curl` command that never flashes a visible console window on Windows GUI apps.
+pub fn new_hidden_curl() -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 /// Download a URL to a string via native system `curl` (keeps binary tiny with zero TLS crate bloat).
 fn fetch_text(url: &str) -> Result<String> {
-    let output = Command::new("curl")
+    let output = new_hidden_curl()
         .args([
             "-fsSL",
             "--compressed",
@@ -79,7 +91,7 @@ fn download_to_file(url: &str, dest: &Path, max_age: Duration, force: bool) -> R
     }
 
     let tmp = dest.with_extension("tmp");
-    let status = Command::new("curl")
+    let status = new_hidden_curl()
         .args([
             "-fsSL",
             "--compressed",

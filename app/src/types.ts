@@ -318,6 +318,18 @@ export interface NextResponse {
   advice: NextActionAdvice[];
 }
 
+export interface InspectClipboardResponse {
+  base_item: string;
+  item_class: string;
+  ilvl: number;
+  is_tablet: boolean;
+  repoe_dir: string;
+  item: ConcreteItem;
+  default_spec: CraftSpec;
+  mod_groups: ModGroupInfo[];
+  matching_preset_ids: string[];
+}
+
 export interface RevealOption {
   mod_data: ConcreteMod;
   post_remaining_ev: number;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { TrendingUp, Play, Square, ExternalLink } from "lucide-react";
-import { api, formatMulti, formatShort } from "../api/client";
+import { api, formatMulti, formatShort, isTauriDesktop } from "../api/client";
 import { wasmSolveCraft } from "../api/wasmClient";
 import type { ComputeMode, PresetSummary, PriceSnapshot, ProfitScanRow } from "../types";
 
@@ -48,6 +48,9 @@ export function ProfitScannerTab({
           p.id.includes("heavy_trap_ilvl80") ||
           p.id.includes("gemini_bow") ||
           p.id.includes("solar_amulet") ||
+          p.id.includes("catalyst_ring_flip") ||
+          p.id.includes("es_helmet_ancestral_tiara") ||
+          p.id.includes("evasion_chest_corsair_coat") ||
           p.id.includes("_tablet_");
       }
       return init;
@@ -72,11 +75,17 @@ export function ProfitScannerTab({
     cancelRef.current = true;
     setWasCancelled(true);
     abortRef.current?.abort();
+    if (isTauriDesktop()) {
+      void api.cancelProfitScan();
+    }
   };
 
   const runScan = async () => {
     const selected = poe2Presets.filter((p) => selectedIds[p.id]);
-    if (selected.length === 0) return;
+    if (selected.length === 0) {
+      setError("Select at least one craft above to run a profit scan.");
+      return;
+    }
 
     cancelRef.current = false;
     abortRef.current?.abort();
@@ -349,6 +358,17 @@ export function ProfitScannerTab({
       </div>
 
       {error && <div className="err-box">{error}</div>}
+
+      {scanning && rows.length === 0 && (
+        <div className="card" style={{ padding: 24, textAlign: "center", color: "var(--muted)" }}>
+          <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>
+            Solving {totalCount} selected craft{totalCount === 1 ? "" : "s"}…
+          </div>
+          <div style={{ fontSize: 12 }}>
+            Results stream in live as each craft finishes ({(elapsedMs / 1000).toFixed(1)}s elapsed).
+          </div>
+        </div>
+      )}
 
       {rows.length > 0 && !scanning && priceVersion !== scannedPriceVersion && (
         <div

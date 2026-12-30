@@ -299,10 +299,29 @@ pub struct NextResponse {
     pub advice: Vec<NextActionAdvice>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct InspectClipboardRequest {
+    pub item_text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InspectClipboardResponse {
+    pub base_item: String,
+    pub item_class: String,
+    pub ilvl: u32,
+    pub is_tablet: bool,
+    pub repoe_dir: String,
+    pub item: ConcreteItem,
+    pub default_spec: CraftSpec,
+    pub mod_groups: Vec<ModGroupInfo>,
+    pub matching_preset_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfitScanTarget {
     pub preset_id: String,
     pub sell_price: f64,
+    #[serde(default)]
     pub budget: Option<f64>,
 }
 
@@ -1623,28 +1642,291 @@ impl CraftService {
         })
     }
 
+    /// Auto-detect base item, ilvl, mods, eligible target groups, and a ready-to-customize
+    /// `CraftSpec` directly from raw PoE1/PoE2 `Ctrl+C` clipboard text (no preset required!).
+    pub fn inspect_clipboard_item(&self, item_text: &str) -> Result<InspectClipboardResponse> {
+        let trimmed = item_text.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("clipboard text is empty"));
+        }
+
+        // Extract header lines (first section before `--------`) and Item Level.
+        let mut header_lines: Vec<String> = Vec::new();
+        let mut in_header = true;
+        let mut ilvl: u32 = 82;
+        for raw in trimmed.lines() {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.chars().all(|c| c == '-') && line.len() >= 4 {
+                in_header = false;
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("Item Level:") {
+                if let Ok(parsed) = rest.trim().parse::<u32>() {
+                    ilvl = parsed.clamp(1, 100);
+                }
+            }
+            if in_header
+                && !line.starts_with("Item Class:")
+                && !line.to_ascii_lowercase().starts_with("rarity:")
+            {
+                header_lines.push(line.to_string());
+            }
+        }
+
+        if header_lines.is_empty() {
+            return Err(anyhow!(
+                "could not find an item base name in clipboard text — copy an item with Ctrl+C in PoE2"
+            ));
+        }
+
+        // Match header lines against all known RePoE base items (prefer exact match on richest dataset).
+        let mut best_match: Option<(usize, String, String, Vec<String>, String, Arc<RepoeDataset>)> =
+            None;
+        for dir in self.repoe_dirs() {
+            let Ok(ds) = self.load_dataset(&dir) else {
+                continue;
+            };
+            let rel = self.rel_path(&dir);
+            let richness = ds.raw_mods.len();
+            for base in ds.base_items.values() {
+                let b_lower = base.name.to_ascii_lowercase();
+                if b_lower.len() < 3 {
+                    continue;
+                }
+                let core_lower = b_lower
+                    .split('(')
+                    .next()
+                    .unwrap_or(&b_lower)
+                    .trim()
+                    .to_string();
+                let mut match_score = 0usize;
+                for hl in &header_lines {
+                    let h_lower = hl.to_ascii_lowercase();
+                    if h_lower == b_lower {
+                        match_score = match_score.max(10_000 + b_lower.len() * 10);
+                    } else if h_lower == core_lower {
+                        match_score = match_score.max(8_000 + core_lower.len() * 10);
+                    } else if h_lower.contains(&b_lower) {
+                        match_score = match_score.max(4_000 + b_lower.len() * 10);
+                    } else if core_lower.len() >= 5 && h_lower.contains(&core_lower) {
+                        match_score = match_score.max(2_000 + core_lower.len() * 10);
+                    }
+                }
+                if match_score == 0 {
+                    continue;
+                }
+                // Slightly prefer rich live dataset over tiny hand-cut samples unless exact variant matches.
+                let total_score = match_score * 100 + (richness.min(25_000) / 100);
+                if best_match.as_ref().is_none_or(|b| total_score > b.0) {
+                    best_match = Some((
+                        total_score,
+                        base.name.clone(),
+                        base.item_class.clone(),
+                        base.tags.clone(),
+                        rel.clone(),
+                        Arc::clone(&ds),
+                    ));
+                }
+            }
+        }
+
+        let Some((_, base_item, item_class, base_tags, repoe_dir, dataset)) = best_match else {
+            return Err(anyhow!(
+                "unrecognized PoE2 base item ({}) — make sure you copied a craftable gear/jewellery/tablet item",
+                header_lines.join(" / ")
+            ));
+        };
+
+        let is_tablet = base_item.to_ascii_lowercase().contains("tablet")
+            || item_class == "TowerAugmentation"
+            || base_tags.iter().any(|t| t == "tower_augment");
+        let is_jewellery = base_tags.iter().any(|t| t == "ring" || t == "amulet");
+
+        let enabled_methods = if is_tablet {
+            vec![
+                CraftingMethod::TransmuteAugment,
+                CraftingMethod::Regal,
+                CraftingMethod::Alchemy,
+                CraftingMethod::NormalExalt,
+                CraftingMethod::NormalChaos,
+                CraftingMethod::Annul,
+                CraftingMethod::SinistralDextralOmens,
+                CraftingMethod::RestartFromBase,
+            ]
+        } else {
+            let mut m = vec![
+                CraftingMethod::TransmuteAugment,
+                CraftingMethod::GreaterTransmuteAugment,
+                CraftingMethod::Regal,
+                CraftingMethod::GreaterRegal,
+                CraftingMethod::Alchemy,
+                CraftingMethod::NormalExalt,
+                CraftingMethod::GreaterExalt,
+                CraftingMethod::PerfectExalt,
+                CraftingMethod::GreaterExaltationOmen,
+                CraftingMethod::SinistralDextralOmens,
+                CraftingMethod::NormalChaos,
+                CraftingMethod::GreaterChaos,
+                CraftingMethod::Annul,
+                CraftingMethod::Desecration,
+                CraftingMethod::OmenOfAbyssalEchoes,
+                CraftingMethod::OmenOfLight,
+                CraftingMethod::Essence,
+                CraftingMethod::RestartFromBase,
+            ];
+            if is_jewellery {
+                m.push(CraftingMethod::CatalysingExaltation);
+            }
+            m
+        };
+
+        let mut default_spec = CraftSpec {
+            game: GameMode::Poe2,
+            base_item: base_item.clone(),
+            ilvl,
+            enabled_methods,
+            essences: Vec::new(),
+            recombinator_donors: Vec::new(),
+            salvage_rules: Vec::new(),
+            buy_in_bases: vec![BuyInBase {
+                name: format!("Clean {base_item} (ilvl {ilvl})"),
+                cost: if is_tablet { 0.05 } else { 0.15 },
+                rarity: Some(ItemRarity::Normal),
+                initial_mods: Vec::new(),
+            }],
+            goal: crate::data::spec::GoalSpec {
+                min_open_prefixes: 0,
+                min_open_suffixes: 0,
+                all_of: Vec::new(),
+                at_least_groups: Vec::new(),
+            },
+            risk: crate::data::spec::RiskSpec {
+                budget: Some(15.0),
+                budget_buckets: 100,
+                risk_aversion_lambda: 0.05,
+                monte_carlo_rollouts: 6_000,
+                weight_sensitivity_pct: 15.0,
+                weight_sensitivity_trials: 0,
+                max_states: Some(8_000),
+                tablet_3_to_1_recycle: is_tablet,
+            },
+            allow_legacy_methods: false,
+        };
+
+        // Parse concrete mods on the pasted item using an empty-goal pool for this exact base.
+        let pool = ModPool::build(&dataset, &default_spec)?;
+        let item = parse_clipboard_item(trimmed, &pool)?;
+        let base_mods = self.inspect_base_mods(&base_item, ilvl, Some(&repoe_dir))?;
+
+        // Pre-seed starter targets from the item's best existing mods (fractured or <= T2, up to 2)
+        // so the user can either keep/add mods in 1 click or replace via Quick Goal.
+        let mut seen_groups = std::collections::HashSet::new();
+        let mut candidate_mods: Vec<_> = item.mods.iter().collect();
+        candidate_mods.sort_by_key(|m| (!m.fractured, m.tier));
+        for m in candidate_mods {
+            if default_spec.goal.all_of.len() >= 2 {
+                break;
+            }
+            if (m.fractured || m.tier <= 2) && seen_groups.insert(m.primary_group.clone()) {
+                default_spec.goal.all_of.push(crate::data::spec::TargetClause {
+                    group: m.primary_group.clone(),
+                    side: Some(m.side),
+                    tier_max: m.tier.clamp(1, 2),
+                    min_required_level: None,
+                });
+            }
+        }
+
+        // Fast-scan example TOMLs for optional matching preset IDs (no ModPool builds).
+        let base_low = base_item.to_ascii_lowercase();
+        let mut matching_preset_ids = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.root_dir.join("examples")) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("toml") {
+                    continue;
+                }
+                if let Ok(sp) = CraftSpec::load(&p) {
+                    let sp_base = sp.base_item.split('(').next().unwrap_or(&sp.base_item).trim().to_ascii_lowercase();
+                    if !sp_base.is_empty() && (sp_base.contains(&base_low) || base_low.contains(&sp_base)) {
+                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                            matching_preset_ids.push(stem.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        matching_preset_ids.sort();
+
+        Ok(InspectClipboardResponse {
+            base_item,
+            item_class,
+            ilvl,
+            is_tablet,
+            repoe_dir,
+            item,
+            default_spec,
+            mod_groups: base_mods.groups,
+            matching_preset_ids,
+        })
+    }
+
     pub fn profit_scan(&self, req: &ProfitScanRequest) -> Result<ProfitScanResponse> {
         let t0 = Instant::now();
-        let presets = self.list_presets()?;
-        let preset_map: HashMap<String, PresetSummary> = presets
-            .iter()
-            .cloned()
-            .map(|p| (p.id.clone(), p))
-            .collect();
-
-        let targets: Vec<ProfitScanTarget> = if req.targets.is_empty() {
-            presets
-                .iter()
-                .filter(|p| p.game == GameMode::Poe2)
-                .map(|p| ProfitScanTarget {
-                    preset_id: p.id.clone(),
-                    sell_price: p.suggested_sell_price,
-                    budget: p.spec.risk.budget,
-                })
-                .collect()
-        } else {
-            req.targets.clone()
-        };
+        let (preset_map, targets): (HashMap<String, PresetSummary>, Vec<ProfitScanTarget>) =
+            if req.targets.is_empty() {
+                let presets = self.list_presets()?;
+                let map = presets
+                    .iter()
+                    .cloned()
+                    .map(|p| (p.id.clone(), p))
+                    .collect();
+                let tgts = presets
+                    .iter()
+                    .filter(|p| p.game == GameMode::Poe2)
+                    .map(|p| ProfitScanTarget {
+                        preset_id: p.id.clone(),
+                        sell_price: p.suggested_sell_price,
+                        budget: p.spec.risk.budget,
+                    })
+                    .collect();
+                (map, tgts)
+            } else {
+                // Fast path: load ONLY the requested preset TOML(s) instead of parsing all 28 presets!
+                let examples_dir = self.root_dir.join("examples");
+                let mut map = HashMap::new();
+                for t in &req.targets {
+                    if map.contains_key(&t.preset_id) {
+                        continue;
+                    }
+                    let path = examples_dir.join(format!("{}.toml", t.preset_id));
+                    if let Ok(spec) = CraftSpec::load(&path)
+                        && let Ok((repoe_dir, _ds)) = self.resolve_dataset_for_spec(&spec, None)
+                    {
+                        let title = prettify_preset_id(&t.preset_id);
+                        let suggested_sell_price =
+                            default_sell_price_for_preset(&t.preset_id, &spec);
+                        map.insert(
+                            t.preset_id.clone(),
+                            PresetSummary {
+                                id: t.preset_id.clone(),
+                                filename: format!("{}.toml", t.preset_id),
+                                title,
+                                game: spec.game,
+                                base_item: spec.base_item.clone(),
+                                ilvl: spec.ilvl,
+                                repoe_dir,
+                                suggested_sell_price,
+                                spec,
+                            },
+                        );
+                    }
+                }
+                (map, req.targets.clone())
+            };
 
         let prices = self.current_price_table();
         let max_states = req.max_states.clamp(1_000, 35_000);
@@ -1657,7 +1939,31 @@ impl CraftService {
                 if crate::solver::cancel::is_cancelled() {
                     return None;
                 }
-                let preset = preset_map.get(&t.preset_id)?;
+                let Some(preset) = preset_map.get(&t.preset_id) else {
+                    return Some(ProfitScanRow {
+                        preset_id: t.preset_id.clone(),
+                        title: prettify_preset_id(&t.preset_id),
+                        base_item: "—".to_string(),
+                        ilvl: 0,
+                        goal: String::new(),
+                        optimal_entry: "—".to_string(),
+                        buy_cost: 0.0,
+                        craft_ev: 0.0,
+                        total_ev: 0.0,
+                        total_ev_formatted: "—".to_string(),
+                        sell_price: t.sell_price,
+                        expected_profit: 0.0,
+                        expected_profit_formatted: "—".to_string(),
+                        roi_pct: 0.0,
+                        p50_cost: 0.0,
+                        p90_cost: 0.0,
+                        prob_within_sell_price: 0.0,
+                        first_action: "—".to_string(),
+                        solve_ms: 0.0,
+                        warnings: Vec::new(),
+                        error: Some(format!("Preset '{}' not found or failed to load", t.preset_id)),
+                    });
+                };
                 let item_t0 = Instant::now();
                 let mut spec = preset.spec.clone();
                 spec.risk.max_states = Some(
@@ -1777,7 +2083,7 @@ impl CraftService {
                         total_ev: 0.0,
                         total_ev_formatted: "n/a".into(),
                         sell_price: t.sell_price,
-                        expected_profit: f64::NEG_INFINITY,
+                        expected_profit: 0.0,
                         expected_profit_formatted: "error".into(),
                         roi_pct: 0.0,
                         p50_cost: 0.0,
@@ -2721,8 +3027,6 @@ impl CraftService {
     }
 
     pub fn create_trade_search_link(&self, req: &TradeSearchRequest) -> Result<TradeSearchResponse> {
-        use std::process::Command;
-
         let prices = self.current_price_table();
         let league = req
             .league
@@ -2889,7 +3193,7 @@ impl CraftService {
             "https://www.pathofexile.com/api/trade2/search/poe2/{encoded_league}"
         );
         let body_str = serde_json::to_string(&payload)?;
-        let out = Command::new("curl")
+        let out = crate::data::sync::new_hidden_curl()
             .args([
                 "-sS",
                 "--compressed",
@@ -2959,7 +3263,7 @@ impl CraftService {
             let fetch_url = format!(
                 "https://www.pathofexile.com/api/trade2/fetch/{joined_ids}?query={qid}&realm=poe2"
             );
-            if let Ok(fout) = Command::new("curl")
+            if let Ok(fout) = crate::data::sync::new_hidden_curl()
                 .args([
                     "-sS",
                     "--compressed",

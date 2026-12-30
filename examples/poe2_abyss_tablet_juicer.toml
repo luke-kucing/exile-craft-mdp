@@ -34,18 +34,23 @@ min_open_prefixes = 0
 min_open_suffixes = 0
 
 [[goal.all_of]]
-group = "MapPackSizeIncrease"
-side = "prefix"
-tier_max = 1
-
-[[goal.all_of]]
 group = "AbyssAdditionalChance"
 side = "suffix"
 tier_max = 1
 
-[[goal.all_of]]
-group = "AbyssRareMonsterIncrease"
-side = "suffix"
+[[goal.at_least_groups]]
+k = 1
+[[goal.at_least_groups.of]]
+group = "MapPackSizeIncrease"
+side = "prefix"
+tier_max = 1
+[[goal.at_least_groups.of]]
+group = "MapMonsterEffectiveness"
+side = "prefix"
+tier_max = 1
+[[goal.at_least_groups.of]]
+group = "MapDroppedItemRarityIncrease"
+side = "prefix"
 tier_max = 1
 
 [risk]

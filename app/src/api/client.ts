@@ -10,6 +10,7 @@ import type {
   EmulateAutoRunResponse,
   EmulateResponse,
   GameMode,
+  InspectClipboardResponse,
   NextResponse,
   OverlayStatus,
   PresetSummary,
@@ -136,6 +137,15 @@ export const api = {
     };
     if (isTauriDesktop()) return invoke<NextResponse>("advise_next", { req });
     return httpJson<NextResponse>("/api/next", {
+      method: "POST",
+      body: JSON.stringify(req),
+    });
+  },
+
+  async inspectClipboardItem(item_text: string): Promise<InspectClipboardResponse> {
+    const req = { item_text };
+    if (isTauriDesktop()) return invoke<InspectClipboardResponse>("inspect_clipboard_item", { req });
+    return httpJson<InspectClipboardResponse>("/api/clipboard/inspect", {
       method: "POST",
       body: JSON.stringify(req),
     });
@@ -279,6 +289,11 @@ export const api = {
       body: JSON.stringify(req),
       signal: params.signal,
     });
+  },
+
+  async cancelProfitScan(): Promise<void> {
+    if (!isTauriDesktop()) return;
+    return invoke<void>("cancel_profit_scan");
   },
 
   async specToToml(spec: CraftSpec): Promise<string> {

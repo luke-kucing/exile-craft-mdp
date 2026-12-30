@@ -1,7 +1,26 @@
-import { useEffect, useState } from "react";
-import { Clipboard, Play, Sparkles, Radio, AlertTriangle, Sliders, FilePlus2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Clipboard,
+  Play,
+  Sparkles,
+  Radio,
+  AlertTriangle,
+  Sliders,
+  FilePlus2,
+  Wand2,
+  Plus,
+  X,
+  ExternalLink,
+} from "lucide-react";
 import { api, formatMulti, formatShort, isTauriDesktop } from "../api/client";
-import type { CraftSpec, NextResponse, PresetSummary, PriceSnapshot } from "../types";
+import type {
+  CraftSpec,
+  InspectClipboardResponse,
+  NextResponse,
+  PresetSummary,
+  PriceSnapshot,
+  StateModTag,
+} from "../types";
 import { PoEItemCard } from "./PoEItemCard";
 
 const SAMPLE_GLOVES = `Item Class: Gloves
@@ -286,6 +305,16 @@ export function LiveCompanionTab({
   onToggleClipboardWatch,
 }: Props) {
   const [useCustom, setUseCustom] = useState(false);
+  const [detectedSpec, setDetectedSpec] = useState<{
+    title: string;
+    spec: CraftSpec;
+    repoe_dir: string;
+    inspected: InspectClipboardResponse;
+  } | null>(null);
+  const [quickPrompt, setQuickPrompt] = useState("");
+  const [showAddMod, setShowAddMod] = useState(false);
+  const [modSearch, setModSearch] = useState("");
+  const [tradeStatus, setTradeStatus] = useState<string | null>(null);
   const [itemText, setItemText] = useState(SAMPLE_GLOVES);
   const [isAutoSample, setIsAutoSample] = useState(true);
   const [result, setResult] = useState<NextResponse | null>(null);
@@ -295,12 +324,21 @@ export function LiveCompanionTab({
 
   const activePreset = presets.find((p) => p.id === activePresetId) ?? presets[0];
 
-  const activeSpec: CraftSpec | undefined = useCustom && customSpec ? customSpec.spec : activePreset?.spec;
-  const activeRepoeDir = useCustom && customSpec ? customSpec.repoe_dir : activePreset?.repoe_dir;
+  const activeSpec: CraftSpec | undefined = detectedSpec
+    ? detectedSpec.spec
+    : useCustom && customSpec
+      ? customSpec.spec
+      : activePreset?.spec;
+  const activeRepoeDir = detectedSpec
+    ? detectedSpec.repoe_dir
+    : useCustom && customSpec
+      ? customSpec.repoe_dir
+      : activePreset?.repoe_dir;
 
   // When a custom spec is sent from Visual Planner, switch to it automatically!
   useEffect(() => {
     if (customSpec) {
+      setDetectedSpec(null);
       setUseCustom(true);
       setItemText(sampleForSpec(customSpec.spec));
       setIsAutoSample(true);
@@ -312,49 +350,70 @@ export function LiveCompanionTab({
   // Whenever the Target Craft Profile changes, clear stale results and auto-load a matching sample
   // if the textarea holds an auto-loaded sample (or is empty).
   useEffect(() => {
-    if (!activeSpec) return;
+    if (!activeSpec || detectedSpec) return;
     setResult(null);
     setError(null);
     if (isAutoSample || !itemText.trim()) {
       setItemText(sampleForSpec(activeSpec));
       setIsAutoSample(true);
     }
-  }, [activePreset?.id, useCustom, activeSpec?.base_item, activeSpec?.ilvl]);
+  }, [activePreset?.id, useCustom, activeSpec?.base_item, activeSpec?.ilvl, detectedSpec]);
 
-  // Auto-detect pasted item's base ONLY when user pastes / captures clipboard (never hijacks dropdown!).
-  const autoMatchPresetForPaste = (txt: string): PresetSummary | undefined => {
-    const lo = txt.toLowerCase();
-    if (activePreset) {
-      const curCore = activePreset.base_item.split("(")[0].trim().toLowerCase();
-      if (curCore.length >= 4 && lo.includes(curCore)) {
-        return undefined;
+  // Auto-detect ANY pasted item using full RePoE (never throws base mismatch errors!)
+  const inspectAndBuildForPaste = async (txt: string): Promise<{ spec: CraftSpec; repoe_dir: string } | null> => {
+    try {
+      const info = await api.inspectClipboardItem(txt);
+      // If current active spec already matches the pasted item's base, keep user's target mods!
+      if (
+        activeSpec &&
+        activeSpec.base_item.split("(")[0].trim().toLowerCase() === info.base_item.toLowerCase()
+      ) {
+        const updated = { ...activeSpec, ilvl: info.ilvl };
+        setDetectedSpec({
+          title: `Custom: ${info.base_item} (ilvl ${info.ilvl})`,
+          spec: updated,
+          repoe_dir: activeRepoeDir ?? info.repoe_dir,
+          inspected: info,
+        });
+        return { spec: updated, repoe_dir: activeRepoeDir ?? info.repoe_dir };
       }
+      setDetectedSpec({
+        title: `Auto-Detected: ${info.base_item} (ilvl ${info.ilvl})`,
+        spec: info.default_spec,
+        repoe_dir: info.repoe_dir,
+        inspected: info,
+      });
+      return { spec: info.default_spec, repoe_dir: info.repoe_dir };
+    } catch {
+      return null;
     }
-    const candidates = presets.filter((p) => {
-      const core = p.base_item.split("(")[0].trim().toLowerCase();
-      return core.length >= 4 && lo.includes(core);
-    });
-    const matched =
-      candidates.find((p) => p.id.includes("full_repoe")) ?? candidates[0];
-    if (matched && matched.id !== activePreset?.id) {
-      setUseCustom(false);
-      onSelectPreset(matched.id);
-      return matched;
-    }
-    return undefined;
   };
 
-  const analyze = async (textOverride?: string, fromClipboardPaste = false) => {
+  const analyze = async (
+    textOverride?: string,
+    fromClipboardPaste = false,
+    specOverride?: CraftSpec,
+    dirOverride?: string
+  ) => {
     const txt = (textOverride ?? itemText).trim();
     if (!txt) return;
-    const autoPreset =
-      fromClipboardPaste && !useCustom ? autoMatchPresetForPaste(txt) : undefined;
-    const specToUse = autoPreset ? autoPreset.spec : activeSpec;
-    const dirToUse = autoPreset ? autoPreset.repoe_dir : activeRepoeDir;
-    if (!specToUse) return;
     setLoading(true);
     setError(null);
+    setTradeStatus(null);
     try {
+      let specToUse = specOverride ?? activeSpec;
+      let dirToUse = dirOverride ?? activeRepoeDir;
+      if (
+        !specOverride &&
+        (fromClipboardPaste || (specToUse && !itemMatchesSpecBase(txt, specToUse.base_item)))
+      ) {
+        const detected = await inspectAndBuildForPaste(txt);
+        if (detected) {
+          specToUse = detected.spec;
+          dirToUse = detected.repoe_dir;
+        }
+      }
+      if (!specToUse) return;
       const resp = await api.adviseNext({
         spec: specToUse,
         repoe_dir: dirToUse,
@@ -368,6 +427,93 @@ export function LiveCompanionTab({
       setLoading(false);
     }
   };
+
+  const handleCompileQuickGoal = async () => {
+    const prompt = quickPrompt.trim();
+    if (!prompt) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const baseHint = detectedSpec?.inspected.base_item ?? activeSpec?.base_item;
+      const ilvlHint = detectedSpec?.inspected.ilvl ?? activeSpec?.ilvl ?? 82;
+      const compiled = await api.compileNaturalGoal({
+        prompt,
+        current_base: baseHint,
+        ilvl: ilvlHint,
+        method_mode: "auto",
+      });
+      const mergedSpec = detectedSpec
+        ? {
+            ...compiled.spec,
+            base_item: detectedSpec.inspected.base_item,
+            ilvl: detectedSpec.inspected.ilvl,
+          }
+        : compiled.spec;
+      if (detectedSpec) {
+        setDetectedSpec({
+          ...detectedSpec,
+          title: `Custom: ${compiled.title}`,
+          spec: mergedSpec,
+          repoe_dir: compiled.repoe_dir || detectedSpec.repoe_dir,
+        });
+      } else {
+        const info = itemText.trim() ? await api.inspectClipboardItem(itemText).catch(() => null) : null;
+        if (info) {
+          setDetectedSpec({
+            title: `Custom: ${compiled.title}`,
+            spec: { ...compiled.spec, base_item: info.base_item, ilvl: info.ilvl },
+            repoe_dir: compiled.repoe_dir || info.repoe_dir,
+            inspected: info,
+          });
+        }
+      }
+      await analyze(itemText, false, mergedSpec, compiled.repoe_dir || activeRepoeDir);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setLoading(false);
+    }
+  };
+
+  const updateDetectedTarget = (updater: (spec: CraftSpec) => CraftSpec) => {
+    if (!detectedSpec) return;
+    const nextSpec = updater(detectedSpec.spec);
+    setDetectedSpec({ ...detectedSpec, spec: nextSpec });
+  };
+
+  const handleCheckTrade = async () => {
+    if (!activeSpec) return;
+    setTradeStatus("Checking PoE2 Trade…");
+    try {
+      const modTags: StateModTag[] = activeSpec.goal.all_of.map((c) => ({
+        group: c.group,
+        side: c.side ?? "prefix",
+        tier_max: c.tier_max,
+      }));
+      const resp = await api.createTradeSearchLink({
+        base_item: activeSpec.base_item,
+        ilvl: activeSpec.ilvl,
+        mod_tags: modTags,
+        spec: activeSpec,
+        repoe_dir: activeRepoeDir,
+      });
+      setTradeStatus(
+        resp.cheapest_price
+          ? `Market floor: ${resp.cheapest_price} (${resp.total} listed)`
+          : `${resp.total} listed on Trade`
+      );
+      window.open(resp.url, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      setTradeStatus(e instanceof Error ? e.message : "Trade lookup failed");
+    }
+  };
+
+  const filteredDetectedMods = useMemo(() => {
+    if (!detectedSpec) return [];
+    const q = modSearch.trim().toLowerCase();
+    return detectedSpec.inspected.mod_groups
+      .filter((g) => !q || g.group.toLowerCase().includes(q) || g.side.includes(q))
+      .slice(0, 24);
+  }, [detectedSpec, modSearch]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -439,10 +585,40 @@ export function LiveCompanionTab({
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                type="text"
+                value={quickPrompt}
+                onChange={(e) => setQuickPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleCompileQuickGoal();
+                }}
+                placeholder='Custom goal for pasted item (e.g. "life rarity 75 res", "pack size additional abyss")'
+                style={{ flex: 1, fontSize: 12.5 }}
+              />
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={loading || !quickPrompt.trim()}
+                onClick={() => void handleCompileQuickGoal()}
+              >
+                <Wand2 size={13} /> Build Goal
+              </button>
+            </div>
+
             <select
               style={{ width: "100%" }}
-              value={useCustom && customSpec ? "__custom__" : activePreset?.id ?? ""}
+              value={
+                detectedSpec
+                  ? "__detected__"
+                  : useCustom && customSpec
+                    ? "__custom__"
+                    : activePreset?.id ?? ""
+              }
               onChange={(e) => {
+                if (e.target.value === "__detected__") {
+                  return;
+                }
+                setDetectedSpec(null);
                 if (e.target.value === "__custom__") {
                   setUseCustom(true);
                 } else {
@@ -451,12 +627,15 @@ export function LiveCompanionTab({
                 }
               }}
             >
+              {detectedSpec && (
+                <option value="__detected__">⚡ {detectedSpec.title}</option>
+              )}
               {customSpec && (
                 <option value="__custom__">★ Planner Custom: {customSpec.title}</option>
               )}
               {presets.map((p) => (
                 <option key={p.id} value={p.id}>
-                  [{p.game.toUpperCase()}] {p.title} ({p.base_item} ilvl {p.ilvl})
+                  Preset: [{p.game.toUpperCase()}] {p.title} ({p.base_item} ilvl {p.ilvl})
                 </option>
               ))}
             </select>
@@ -483,7 +662,7 @@ export function LiveCompanionTab({
                       </span>
                     )}
                   </div>
-                  {activePreset && !useCustom && (
+                  {activePreset && !useCustom && !detectedSpec && (
                     <button
                       className="btn btn-sm"
                       onClick={() => onOpenInPlanner(activePreset.id)}
@@ -493,12 +672,143 @@ export function LiveCompanionTab({
                     </button>
                   )}
                 </div>
-                <div style={{ marginTop: 4 }}>
-                  Targets:{" "}
-                  {activeSpec.goal.all_of
-                    .map((t) => `${t.group} (≤T${t.tier_max})`)
-                    .join(" + ")}
+                <div style={{ marginTop: 6, display: "flex", flexWrap: "wrap", gap: 5, alignItems: "center" }}>
+                  {activeSpec.goal.all_of.map((t, idx) => (
+                    <span
+                      key={`${t.group}-${idx}`}
+                      className={`badge ${t.side === "suffix" ? "badge-suffix" : "badge-prefix"}`}
+                      style={{ gap: 4 }}
+                    >
+                      <span>{t.group}</span>
+                      {detectedSpec ? (
+                        <>
+                          <button
+                            onClick={() =>
+                              updateDetectedTarget((sp) => ({
+                                ...sp,
+                                goal: {
+                                  ...sp.goal,
+                                  all_of: sp.goal.all_of.map((c, i) =>
+                                    i === idx
+                                      ? { ...c, tier_max: c.tier_max === 1 ? 2 : c.tier_max === 2 ? 3 : 1 }
+                                      : c
+                                  ),
+                                },
+                              }))
+                            }
+                            style={{
+                              background: "transparent",
+                              border: "none",
+                              color: "inherit",
+                              cursor: "pointer",
+                              fontWeight: 700,
+                              padding: 0,
+                              fontSize: 11,
+                            }}
+                            title="Click to cycle tier (T1 / T2 / T3)"
+                          >
+                            ≤T{t.tier_max}
+                          </button>
+                          <button
+                            onClick={() =>
+                              updateDetectedTarget((sp) => ({
+                                ...sp,
+                                goal: {
+                                  ...sp.goal,
+                                  all_of: sp.goal.all_of.filter((_, i) => i !== idx),
+                                },
+                              }))
+                            }
+                            style={{
+                              background: "transparent",
+                              border: "none",
+                              color: "inherit",
+                              cursor: "pointer",
+                              padding: 0,
+                              display: "inline-flex",
+                            }}
+                            title="Remove target mod"
+                          >
+                            <X size={11} />
+                          </button>
+                        </>
+                      ) : (
+                        <span>≤T{t.tier_max}</span>
+                      )}
+                    </span>
+                  ))}
+                  {(activeSpec.goal.at_least_groups ?? []).map((g, idx) => (
+                    <span key={`ag-${idx}`} className="badge badge-fractured">
+                      Any {g.k}: {g.of.map((o) => o.group).join(" / ")}
+                    </span>
+                  ))}
+                  {detectedSpec && (
+                    <button
+                      className="btn btn-sm"
+                      style={{ fontSize: 11, padding: "2px 7px" }}
+                      onClick={() => setShowAddMod((v) => !v)}
+                    >
+                      <Plus size={11} /> {showAddMod ? "Close Mods" : "Add Mod"}
+                    </button>
+                  )}
                 </div>
+                {detectedSpec && showAddMod && (
+                  <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 5 }}>
+                    <input
+                      type="text"
+                      value={modSearch}
+                      onChange={(e) => setModSearch(e.target.value)}
+                      placeholder={`Filter ${detectedSpec.inspected.mod_groups.length} eligible mods…`}
+                      style={{ width: "100%", fontSize: 12, padding: "4px 8px" }}
+                    />
+                    <div
+                      style={{
+                        maxHeight: 140,
+                        overflowY: "auto",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 3,
+                      }}
+                    >
+                      {filteredDetectedMods.map((g) => {
+                        const picked = detectedSpec.spec.goal.all_of.some((c) => c.group === g.group);
+                        return (
+                          <button
+                            key={`${g.side}-${g.group}`}
+                            className="btn btn-sm"
+                            style={{ justifyContent: "space-between", fontSize: 11.5 }}
+                            onClick={() =>
+                              updateDetectedTarget((sp) => ({
+                                ...sp,
+                                goal: {
+                                  ...sp.goal,
+                                  all_of: picked
+                                    ? sp.goal.all_of.filter((c) => c.group !== g.group)
+                                    : [...sp.goal.all_of, { group: g.group, side: g.side, tier_max: 2 }],
+                                },
+                              }))
+                            }
+                          >
+                            <span>
+                              <strong
+                                style={{
+                                  color: g.side === "prefix" ? "var(--prefix)" : "var(--suffix)",
+                                  marginRight: 6,
+                                }}
+                              >
+                                {g.side === "prefix" ? "P" : "S"}
+                              </strong>
+                              {g.group}
+                            </span>
+                            <span style={{ color: "var(--muted)" }}>
+                              {picked ? "✓ Target" : `${g.tiers.length} tiers`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -555,7 +865,7 @@ export function LiveCompanionTab({
               const pasted = e.clipboardData.getData("text");
               if (pasted.trim()) {
                 setIsAutoSample(false);
-                if (!useCustom) autoMatchPresetForPaste(pasted);
+                void inspectAndBuildForPaste(pasted);
               }
             }}
             placeholder="Hover an item in PoE2, press Ctrl+C, then paste here — or click Clean Base / Load Sample above..."
@@ -615,15 +925,29 @@ export function LiveCompanionTab({
                 </div>
               </div>
               <div className="kpi">
-                <div className="kpi-label">Expected Remaining Cost</div>
+                <div
+                  className="kpi-label"
+                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}
+                >
+                  <span>Expected Remaining Cost</span>
+                  <button
+                    className="btn btn-sm"
+                    style={{ fontSize: 10.5, padding: "1px 6px" }}
+                    onClick={() => void handleCheckTrade()}
+                    title="Compare remaining craft EV against live PoE2 Trade listings"
+                  >
+                    <ExternalLink size={10} /> Trade
+                  </button>
+                </div>
                 <div className="kpi-value num">
                   {formatShort(result.advice[0]?.expected_total_remaining_cost ?? result.abstract_policy_value, prices)}
                 </div>
                 <div className="kpi-sub num">
-                  {formatMulti(
-                    result.advice[0]?.expected_total_remaining_cost ?? result.abstract_policy_value,
-                    prices
-                  )}
+                  {tradeStatus ??
+                    formatMulti(
+                      result.advice[0]?.expected_total_remaining_cost ?? result.abstract_policy_value,
+                      prices
+                    )}
                 </div>
               </div>
               <div className="kpi">

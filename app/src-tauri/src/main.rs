@@ -8,9 +8,10 @@ use exile_craft_mdp::data::spec::CraftSpec;
 use exile_craft_mdp::service::{
     BaseItemCatalogEntry, BaseModsResponse, CompileGoalRequest, CompileGoalResponse, CraftService,
     EmulateAutoRunRequest, EmulateAutoRunResponse, EmulateInitRequest, EmulateResponse,
-    EmulateStepRequest, NextRequest, NextResponse, PresetSummary, PriceSnapshot,
-    ProfitScanRequest, ProfitScanResponse, SolveRequest, SolveResponse, SyncPricesRequest,
-    TradeSearchRequest, TradeSearchResponse, WasmDatasetBundle,
+    EmulateStepRequest, InspectClipboardRequest, InspectClipboardResponse, NextRequest,
+    NextResponse, PresetSummary, PriceSnapshot, ProfitScanRequest, ProfitScanResponse,
+    SolveRequest, SolveResponse, SyncPricesRequest, TradeSearchRequest, TradeSearchResponse,
+    WasmDatasetBundle,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -21,6 +22,7 @@ struct DesktopState {
     svc: Arc<CraftService>,
     watch_clipboard: Arc<AtomicBool>,
     active_preset_id: Arc<Mutex<Option<String>>>,
+    scan_cancel_tokens: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -197,15 +199,46 @@ async fn get_wasm_dataset_bundle(
 }
 
 #[tauri::command]
+async fn inspect_clipboard_item(
+    state: State<'_, DesktopState>,
+    req: InspectClipboardRequest,
+) -> Result<InspectClipboardResponse, String> {
+    let svc = Arc::clone(&state.svc);
+    tokio::task::spawn_blocking(move || svc.inspect_clipboard_item(&req.item_text))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn cancel_profit_scan(state: State<'_, DesktopState>) -> Result<(), String> {
+    let mut tokens = state.scan_cancel_tokens.lock().unwrap();
+    for tok in tokens.drain(..) {
+        tok.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn profit_scan(
     state: State<'_, DesktopState>,
     req: ProfitScanRequest,
 ) -> Result<ProfitScanResponse, String> {
     let svc = Arc::clone(&state.svc);
-    tokio::task::spawn_blocking(move || svc.profit_scan(&req))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{e:#}"))
+    let cancel = Arc::new(AtomicBool::new(false));
+    state
+        .scan_cancel_tokens
+        .lock()
+        .unwrap()
+        .push(Arc::clone(&cancel));
+    let res = tokio::task::spawn_blocking(move || {
+        let _guard = exile_craft_mdp::solver::cancel::CancelGuard::enter(Some(cancel));
+        svc.profit_scan(&req)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"));
+    res
 }
 
 #[tauri::command]
@@ -333,6 +366,7 @@ fn main() {
                 svc,
                 watch_clipboard,
                 active_preset_id,
+                scan_cancel_tokens: Arc::new(Mutex::new(Vec::new())),
             });
             // Register cross-platform hotkeys (Windows + macOS).
             let handle_toggle = app.handle().clone();
@@ -395,6 +429,7 @@ fn main() {
             update_price,
             sync_live_prices,
             solve_craft,
+            inspect_clipboard_item,
             advise_next,
             emulate_init,
             emulate_step,
@@ -403,6 +438,7 @@ fn main() {
             create_trade_search_link,
             get_wasm_dataset_bundle,
             profit_scan,
+            cancel_profit_scan,
             spec_to_toml,
             spec_from_toml,
             toggle_overlay,

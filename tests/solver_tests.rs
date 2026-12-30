@@ -3818,3 +3818,109 @@ fn test_retest_round2_playbook_direct_step_buyin_tiers_and_snipes() {
         cancel_elapsed
     );
 }
+
+#[test]
+fn test_v011_clipboard_autodetect_profit_scan_and_abyss_tablet_ev() {
+    use exile_craft_mdp::service::{CraftService, ProfitScanRequest, ProfitScanTarget};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let svc = CraftService::new(root.to_path_buf()).expect("init CraftService");
+
+    // 1. Auto-detect an arbitrary Gold Ring pasted from PoE2 (no preset needed!)
+    let gold_ring_clip = "\
+Item Class: Rings
+Rarity: Rare
+Gale Loop
+Gold Ring
+--------
+Item Level: 82
+--------
++84 to maximum Life
++38% to Fire Resistance
++28 to Dexterity";
+    let inspected_ring = svc
+        .inspect_clipboard_item(gold_ring_clip)
+        .expect("inspect arbitrary Gold Ring");
+    assert_eq!(inspected_ring.base_item, "Gold Ring");
+    assert_eq!(inspected_ring.ilvl, 82);
+    assert!(!inspected_ring.is_tablet);
+    assert!(
+        inspected_ring.item.mods.len() >= 2,
+        "expected parsed mods on Gold Ring, got {:?}",
+        inspected_ring.item.mods
+    );
+    assert!(
+        inspected_ring.mod_groups.len() >= 15,
+        "expected full eligible mod_groups for Gold Ring, got {}",
+        inspected_ring.mod_groups.len()
+    );
+    assert!(
+        !inspected_ring.default_spec.goal.all_of.is_empty(),
+        "default_spec should pre-populate sensible target mods"
+    );
+
+    // 2. Auto-detect an Abyss Tablet and verify realistic 2-mod juicer EV (< 4d, not 12.97d/36d!)
+    let abyss_clip = "\
+Item Class: TowerAugmentation
+Rarity: Rare
+Chasm Decree
+Abyss Tablet
+--------
+Uses Remaining: 10
+Item Level: 82
+--------
+Adds an Abyss to a Map (implicit)
+--------
+6% increased Pack Size
+Area contains 1 additional Abyss";
+    let inspected_tab = svc
+        .inspect_clipboard_item(abyss_clip)
+        .expect("inspect Abyss Tablet");
+    assert_eq!(inspected_tab.base_item, "Abyss Tablet");
+    assert!(inspected_tab.is_tablet);
+    assert!(
+        inspected_tab.matching_preset_ids.iter().any(|id| id.contains("abyss_tablet")),
+        "expected abyss tablet preset match, got {:?}",
+        inspected_tab.matching_preset_ids
+    );
+
+    // 3. Fast single-target profit_scan must work cleanly, produce valid finite JSON, and report realistic Abyss Tablet EV
+    let scan = svc
+        .profit_scan(&ProfitScanRequest {
+            targets: vec![
+                ProfitScanTarget {
+                    preset_id: "poe2_abyss_tablet_juicer".into(),
+                    sell_price: 2.5,
+                    budget: None,
+                },
+                ProfitScanTarget {
+                    preset_id: "nonexistent_preset_id".into(),
+                    sell_price: 5.0,
+                    budget: None,
+                },
+            ],
+            max_states: 8_000,
+        })
+        .expect("profit_scan must succeed");
+    assert_eq!(scan.rows.len(), 2);
+    let json = serde_json::to_string(&scan).expect("ProfitScanResponse must serialize to valid JSON (no NEG_INFINITY)");
+    assert!(!json.contains("null") || json.contains("\"error\":null"));
+    let abyss_row = scan
+        .rows
+        .iter()
+        .find(|r| r.preset_id == "poe2_abyss_tablet_juicer")
+        .expect("abyss row present");
+    assert!(abyss_row.error.is_none(), "abyss scan error: {:?}", abyss_row.error);
+    assert!(
+        abyss_row.total_ev < 4.0,
+        "Abyss Tablet 2-mod juicer EV should be realistic (< 4d, not 36d), got {:.3}d",
+        abyss_row.total_ev
+    );
+    let err_row = scan
+        .rows
+        .iter()
+        .find(|r| r.preset_id == "nonexistent_preset_id")
+        .expect("error row present");
+    assert!(err_row.error.is_some());
+    assert!(err_row.expected_profit.is_finite());
+}

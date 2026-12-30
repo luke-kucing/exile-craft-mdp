@@ -60,3 +60,19 @@ cargo run --release -- solve my_craft.toml \
   --weights data/live_poe2/poe2_weights.json \
   --prices data/live_poe2/prices.json
 ```
+
+## Windows Desktop App & In-Game Overlay
+
+Pre-built zero-dependency Windows installers (`.exe`) and portable builds (`.zip`) are published automatically via GitHub Actions on [GitHub Releases](https://github.com/luke-kucing/exile-craft-mdp/releases).
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Committers & Reviewers:** Project maintainers (`@luke-kucing`).
+- **Build Environment:** Releases are built exclusively from tagged commits on GitHub-hosted `windows-latest` runners via `.github/workflows/release-windows.yml`.
+- **Privacy:** ExileCraft Studio runs completely locally and does not collect telemetry. Network requests are limited to user-triggered live price/data syncs (`poe.ninja`, `repoe-fork/repoe`) and optional PoE2 Trade search link generation (`pathofexile.com`).
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -15,8 +15,8 @@ use tower_http::services::ServeDir;
 use exile_craft_mdp::data::spec::CraftSpec;
 use exile_craft_mdp::service::{
     CompileGoalRequest, CraftService, EmulateAutoRunRequest, EmulateInitRequest,
-    EmulateStepRequest, NextRequest, ProfitScanRequest, SolveRequest, SyncPricesRequest,
-    TradeSearchRequest,
+    EmulateStepRequest, InspectClipboardRequest, NextRequest, ProfitScanRequest, SolveRequest,
+    SyncPricesRequest, TradeSearchRequest,
 };
 
 #[derive(Parser, Debug)]
@@ -187,6 +187,18 @@ async fn post_solve(
     Ok(Json(serde_json::to_value(res).unwrap()))
 }
 
+async fn post_inspect_clipboard(
+    State(st): State<AppState>,
+    Json(req): Json<InspectClipboardRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ApiError>)> {
+    let svc = Arc::clone(&st.svc);
+    let res = tokio::task::spawn_blocking(move || svc.inspect_clipboard_item(&req.item_text))
+        .await
+        .map_err(|e| err_resp(anyhow::anyhow!(e)))?
+        .map_err(err_resp)?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
 async fn post_next(
     State(st): State<AppState>,
     Json(req): Json<NextRequest>,
@@ -324,6 +336,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/prices/update", post(post_update_price))
         .route("/api/prices/sync", post(post_sync_prices))
         .route("/api/solve", post(post_solve))
+        .route("/api/clipboard/inspect", post(post_inspect_clipboard))
         .route("/api/next", post(post_next))
         .route("/api/emulate/init", post(post_emulate_init))
         .route("/api/emulate/step", post(post_emulate_step))

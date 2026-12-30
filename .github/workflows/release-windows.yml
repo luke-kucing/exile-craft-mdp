@@ -96,6 +96,45 @@ jobs:
           Copy-Item dist-portable/ExileCraft-Studio-Windows-Portable.zip release-assets/
           Get-ChildItem release-assets/
 
+      - name: Upload unsigned installer artifact (for SignPath verification)
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: release-assets/*.exe
+
+      - name: Check SignPath signing configuration
+        id: signpath_cfg
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID }}
+        run: |
+          if ($env:SIGNPATH_API_TOKEN -and $env:SIGNPATH_ORG_ID) {
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Sign Windows Installer via SignPath Foundation (when secrets configured)
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'exile-craft-mdp' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'windows-installer' }}
+          github-artifact-name: windows-installer-unsigned
+          wait-for-completion: true
+          output-artifact-directory: signed-assets
+
+      - name: Promote signed installer into release-assets
+        if: steps.signpath_cfg.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path signed-assets -Recurse -Filter "*.exe" | Copy-Item -Destination release-assets/ -Force
+          Get-ChildItem release-assets/
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -109,7 +148,7 @@ jobs:
 
             1. **Desktop App + In-Game Overlay Installer (`ExileCraft Studio_*_x64-setup.exe`)** *(Recommended)*:
                - Double-click to install (per-user, no admin needed).
-               - Includes the transparent always-on-top PoE2 HUD overlay (`Ctrl+Shift+D`) and live `Ctrl+C` clipboard advisor (`Ctrl+Shift+E`).
+               - Includes the transparent always-on-top PoE2 HUD overlay (`Ctrl+Shift+D`) with auto-detect `Ctrl+C` custom goal builder (`Ctrl+Shift+E`).
             2. **Portable Web App (`ExileCraft-Studio-Windows-Portable.zip`)**:
                - Unzip anywhere and double-click `Launch-ExileCraft.bat` to open ExileCraft Studio in Chrome/Edge.
           files: release-assets/*
